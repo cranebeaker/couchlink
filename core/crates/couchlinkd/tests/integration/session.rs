@@ -54,6 +54,24 @@ fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+fn read_trace(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .map(|t| t.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect())
+        .unwrap_or_default()
+}
+
+async fn wait_trace(path: &Path, within: Duration, pred: impl Fn(&[Value]) -> bool) -> Option<Vec<Value>> {
+    let end = Instant::now() + within;
+    while Instant::now() < end {
+        let events = read_trace(path);
+        if pred(&events) {
+            return Some(events);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
 fn read_status(path: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
@@ -189,8 +207,14 @@ pub async fn run(c: &mut Checks, fx: &Fixture) {
     with_helper["launch"]["first"] = json!({"exe": "testgame.exe", "args": format!("--listen {helper_port} --out \"$GAMEDIR/server.json\""), "wait": format!("port:{helper_port}")});
     with_helper["registry"] = json!([{"key": reg_key.replace('\\', "\\\\"), "name": "Flag", "type": "dword", "value": 1}]);
     std::fs::write(state.join("recipes").join("testgame-helper.json"), with_helper.to_string()).unwrap();
+    let mut with_trace: Value = serde_json::from_str(&std::fs::read_to_string(recipes_dir().join("testgame.json")).unwrap()).unwrap();
+    with_trace["id"] = json!("testgame-trace");
+    with_trace["game"] = json!("Couchlink test game with input trace");
+    let trace_args = format!("{} --trace-input \"$GAMEDIR/input.jsonl\"", with_trace["launch"]["args"].as_str().unwrap());
+    with_trace["launch"]["args"] = json!(trace_args);
+    std::fs::write(state.join("recipes").join("testgame-trace.json"), with_trace.to_string()).unwrap();
     std::fs::write(state.join("recipes").join("broken.json"), "{ nope").unwrap();
-    let games = json!({"testgame": game.display().to_string(), "testgame-helper": game.display().to_string()});
+    let games = json!({"testgame": game.display().to_string(), "testgame-helper": game.display().to_string(), "testgame-trace": game.display().to_string()});
     std::fs::write(state.join("games.json"), games.to_string()).unwrap();
 
     let recipes = recipes_dir();
@@ -354,6 +378,68 @@ pub async fn run(c: &mut Checks, fx: &Fixture) {
     c.check("the copies are kept for next time", inst.join("1").join("data").join("big.pak").is_file());
     let r = cl.request(json!({"cmd": "get_state"})).await;
     c.check("the daemon still answers", r["ok"] == true);
+
+    // ---- game-side input trace (per-seat XInput delivery and isolation) ----
+    #[cfg(windows)]
+    {
+        cl.backlog.clear();
+        let r = cl.request(json!({"cmd": "start_session", "recipe": "testgame-trace"})).await;
+        c.check("input trace: start_session accepted", r["ok"] == true);
+        let events = session_until(cl, Duration::from_secs(60), |e| e["state"] == "running" || e["state"] == "failed").await;
+        let last = events.last().cloned().unwrap_or(Value::Null);
+        c.check("input trace: session reaches running", last["state"] == "running");
+
+        let tinst = state.join("instances").join("testgame-trace");
+        let trace = |seat: usize| tinst.join(seat.to_string()).join("input.jsonl");
+        let slot0_connected = |ev: &[Value]| ev.iter().any(|e| e["event"] == "connected" && e["slot"] == 0);
+        let t0 = wait_trace(&trace(0), Duration::from_secs(15), slot0_connected).await;
+        let t1 = wait_trace(&trace(1), Duration::from_secs(15), slot0_connected).await;
+        c.check("input trace: both seats see XInput slot 0 connected", t0.is_some() && t1.is_some());
+
+        let gs = cl.request(json!({"cmd": "get_state"})).await;
+        let seat_pad = |seat: usize| -> Option<String> {
+            gs["state"]["seats"][seat]["devices"].as_array()?.iter().filter_map(Value::as_str).find(|d| d.starts_with("pad:")).map(str::to_string)
+        };
+        let (pad0, pad1) = (seat_pad(0), seat_pad(1));
+        c.check("input trace: both seats have an assigned pad", pad0.is_some() && pad1.is_some());
+
+        let saw_press_and_release = |ev: &[Value], bit: u64| -> bool {
+            let pressed = ev.iter().position(|e| e["event"] == "state" && e["slot"] == 0 && e["buttons"].as_u64().is_some_and(|b| b & bit != 0));
+            pressed.is_some_and(|i| ev[i + 1..].iter().any(|e| e["event"] == "state" && e["slot"] == 0 && e["buttons"].as_u64() == Some(0)))
+        };
+        let any_button = |ev: &[Value], bit: u64| -> bool {
+            ev.iter().any(|e| e["event"] == "state" && e["buttons"].as_u64().is_some_and(|b| b & bit != 0))
+        };
+        let only_slot_zero = |ev: &[Value]| -> bool {
+            ev.iter().filter(|e| e["event"] == "connected").all(|e| e["slot"] == 0)
+        };
+
+        if let (Some(p0), Some(p1)) = (pad0, pad1) {
+            // Press A (0x1000) on seat 0's pad: must reach seat 0 only.
+            cl.request(json!({"cmd": "debug_press", "device": p0, "button": "south"})).await;
+            let s0 = wait_trace(&trace(0), Duration::from_secs(10), |ev| saw_press_and_release(ev, 0x1000)).await;
+            let s1_after_p0 = read_trace(&trace(1));
+            c.check("input trace: seat 0 receives A press and release on slot 0", s0.is_some());
+            c.check("input trace: seat 1 does not receive seat 0's A press", !any_button(&s1_after_p0, 0x1000));
+
+            // Press B (0x2000) on seat 1's pad: must reach seat 1 only.
+            cl.request(json!({"cmd": "debug_press", "device": p1, "button": "east"})).await;
+            let s1 = wait_trace(&trace(1), Duration::from_secs(10), |ev| saw_press_and_release(ev, 0x2000)).await;
+            let s0_after_p1 = read_trace(&trace(0));
+            c.check("input trace: seat 1 receives B press and release on slot 0", s1.is_some());
+            c.check("input trace: seat 0 does not receive seat 1's B press", !any_button(&s0_after_p1, 0x2000));
+            c.check(
+                "input trace: neither seat sees XInput slots 1..=3 connected",
+                only_slot_zero(&s0_after_p1) && s1.as_deref().is_some_and(only_slot_zero),
+            );
+        }
+
+        cl.backlog.clear();
+        let r = cl.request(json!({"cmd": "stop_session"})).await;
+        c.check("input trace: stop_session accepted", r["ok"] == true);
+        let events = session_until(cl, Duration::from_secs(60), |e| e["state"] == "idle" || e["state"] == "failed").await;
+        c.check("input trace: session ends idle", events.last().is_some_and(|e| e["state"] == "idle"));
+    }
 
     // ---- a helper server and a registry edit ----
     cl.backlog.clear();
