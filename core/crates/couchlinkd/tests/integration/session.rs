@@ -414,24 +414,18 @@ pub async fn run(c: &mut Checks, fx: &Fixture) {
             ev.iter().filter(|e| e["event"] == "connected").all(|e| e["slot"] == 0)
         };
 
+        let mut pressed_both = false;
         if let (Some(p0), Some(p1)) = (pad0, pad1) {
             // Press A (0x1000) on seat 0's pad: must reach seat 0 only.
             cl.request(json!({"cmd": "debug_press", "device": p0, "button": "south"})).await;
             let s0 = wait_trace(&trace(0), Duration::from_secs(10), |ev| saw_press_and_release(ev, 0x1000)).await;
-            let s1_after_p0 = read_trace(&trace(1));
             c.check("input trace: seat 0 receives A press and release on slot 0", s0.is_some());
-            c.check("input trace: seat 1 does not receive seat 0's A press", !any_button(&s1_after_p0, 0x1000));
 
             // Press B (0x2000) on seat 1's pad: must reach seat 1 only.
             cl.request(json!({"cmd": "debug_press", "device": p1, "button": "east"})).await;
             let s1 = wait_trace(&trace(1), Duration::from_secs(10), |ev| saw_press_and_release(ev, 0x2000)).await;
-            let s0_after_p1 = read_trace(&trace(0));
             c.check("input trace: seat 1 receives B press and release on slot 0", s1.is_some());
-            c.check("input trace: seat 0 does not receive seat 1's B press", !any_button(&s0_after_p1, 0x2000));
-            c.check(
-                "input trace: neither seat sees XInput slots 1..=3 connected",
-                only_slot_zero(&s0_after_p1) && s1.as_deref().is_some_and(only_slot_zero),
-            );
+            pressed_both = true;
         }
 
         cl.backlog.clear();
@@ -439,6 +433,18 @@ pub async fn run(c: &mut Checks, fx: &Fixture) {
         c.check("input trace: stop_session accepted", r["ok"] == true);
         let events = session_until(cl, Duration::from_secs(60), |e| e["state"] == "idle" || e["state"] == "failed").await;
         c.check("input trace: session ends idle", events.last().is_some_and(|e| e["state"] == "idle"));
+
+        if pressed_both {
+            // Check completed traces after both copies have exited so delayed writes cannot slip past.
+            let final_s0 = read_trace(&trace(0));
+            let final_s1 = read_trace(&trace(1));
+            c.check("input trace: seat 1 does not receive seat 0's A press", !any_button(&final_s1, 0x1000));
+            c.check("input trace: seat 0 does not receive seat 1's B press", !any_button(&final_s0, 0x2000));
+            c.check(
+                "input trace: neither seat sees XInput slots 1..=3 connected",
+                only_slot_zero(&final_s0) && only_slot_zero(&final_s1),
+            );
+        }
     }
 
     // ---- a helper server and a registry edit ----
