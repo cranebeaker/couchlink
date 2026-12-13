@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "id": "slay-the-spire-2",
+  "game": "Slay the Spire 2",
+  "match": { "exe": "SlayTheSpire2.exe", "steamAppId": 2868840 },
+  "players": [2, 4],
+  "mode": "instances",
+  "steam": "goldberg",
+  "present": "window",
+  "launch": {
+    "exe": "SlayTheSpire2.exe",
+    "args": "-t -wpos $X $Y",
+    "env": {
+      "SteamAppId": "2868840",
+      "SDL_JOYSTICK_HIDAPI": "0",
+      "SDL_JOYSTICK_DIRECTINPUT": "0",
+      "SDL_JOYSTICK_RAWINPUT": "0",
+      "SDL_JOYSTICK_WGI": "0"
+    }
+  },
+  "files": { "copy": [], "link": "all", "saves": ["$APPDATA/SlayTheSpire2"] },
+  "edits": [
+    {
+      "file": "$APPDATA/SlayTheSpire2/steam/$STEAMID/settings.save",
+      "format": "json",
+      "per_seat": true,
+      "optional": true,
+      "set": [{ "pointer": "/aspect_ratio", "value": "auto", "as": "string" }]
+    }
+  ],
+  "locks": [],
+  "input": { "xinput": true, "dinput": false, "rawinput": false },
+  "window": { "borderless": true },
+  "tips": [
+    "Player 1: Multiplayer, Host, then Standard, Daily or Custom (or Load for a saved co-op run).",
+    "Everyone else: Multiplayer, Join, and pick player 1 from the list. Press Refresh if player 1 is not there yet.",
+    "Each player has a profile of their own, kept between sessions and separate from your Steam save and Steam Cloud, so unlocks (including Daily and Custom runs) start fresh.",
+    "All controllers show Xbox button icons.",
+    "The game clamps its aspect ratio between 4:3 and 21:9, so black bars are visible in some split-screen configurations. A player's first launch starts in 16:9 until Couchlink sets Aspect Ratio to Auto on the next launch (or set it in Settings)."
+  ]
+}
