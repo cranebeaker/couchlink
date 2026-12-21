@@ -30,6 +30,14 @@ export COUCHLINK_REQUIRE_GAMESCOPE_TEST=1
 # gamescope's window backend needs Vulkan present-wait, which software Vulkan lacks: run it headless.
 export COUCHLINK_TEST_GAMESCOPE_HEADLESS=1
 
+if [ "$mode" = titlebars ]; then
+  export XDG_RUNTIME_DIR=/tmp/xdg-runtime COUCHLINK_REQUIRE_DECORATED_TEST=1 KWIN_COMPOSE=Q XWAYLAND_NO_GLAMOR=1 LIBGL_ALWAYS_SOFTWARE=1
+  mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
+  cd core
+  dbus-run-session -- cargo test -p couchlinkd --bin couchlinkd --locked title_bars_do_not -- --nocapture
+  exit
+fi
+
 if [ "$mode" = gamescope ]; then
   export XDG_RUNTIME_DIR=/tmp/xdg-runtime COUCHLINK_KBM_VIRTUAL=1
   mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
