@@ -283,4 +283,95 @@ mod tests {
         assert!(super::active().is_none(), "the session is gone with KWin");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// One window above the other, with KWin's title bars there (the Steam Deck has them): each must end up on exactly
+    /// its half without one, and stay, so nothing is put back over and over (which flickers). Issue 18.
+    #[test]
+    fn title_bars_do_not_push_windows_off_their_halves() {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, PropMode, WindowClass};
+        use x11rb::wrapper::ConnectionExt as _;
+        if !std::env::var("COUCHLINK_REQUIRE_DECORATED_TEST").is_ok_and(|v| v == "1") {
+            eprintln!("skipped title_bars_do_not_push_windows_off_their_halves: needs KWin with a title bar theme");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("couchlink-nested-deco-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: this test runs alone (its own CI step).
+        unsafe { std::env::set_var("COUCHLINK_NESTED_VIRTUAL", "1") };
+        let _nested = Nested::start(&dir.join("nested"), Rect { x: 0, y: 0, w: 1280, h: 800 }, &dir.join("kwin.log")).unwrap_or_else(|e| panic!("{e}"));
+        let a = active().unwrap();
+        let (conn, n) = x11rb::connect(Some(&a.display)).unwrap();
+        let root = conn.setup().roots[n].root;
+        let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+        let (pid_atom, motif, extents) = (atom(b"_NET_WM_PID"), atom(b"_MOTIF_WM_HINTS"), atom(b"_NET_FRAME_EXTENTS"));
+        let halves = [Rect { x: 0, y: 0, w: 1280, h: 400 }, Rect { x: 0, y: 400, w: 1280, h: 400 }];
+        let where_is = |w: u32| {
+            let g = conn.get_geometry(w).unwrap().reply().unwrap();
+            let t = conn.translate_coordinates(w, root, 0, 0).unwrap().reply().unwrap();
+            Rect { x: t.dst_x as i32, y: t.dst_y as i32, w: g.width as i32, h: g.height as i32 }
+        };
+        let frame = |w: u32| conn.get_property(false, w, extents, AtomEnum::CARDINAL, 0, 4).unwrap().reply().unwrap().value32().map(|v| v.collect::<Vec<_>>()).unwrap_or_default();
+        let mut bad = Vec::new();
+        let mut had_title_bar = false;
+        // plain: a window that gets a title bar; sdl: one that asks for none from the start; again: one that asks for
+        // its title bar back once it runs, as a toolkit does when it applies its own window settings late.
+        for kind in ["plain", "sdl", "again"] {
+            let mut copies = Vec::new();
+            for _ in 0..2 {
+                let child = Command::new("sleep").arg("60").spawn().unwrap();
+                let w = conn.generate_id().unwrap();
+                conn.create_window(0, w, root, 0, 0, 1280, 400, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+                conn.change_property32(PropMode::REPLACE, w, pid_atom, AtomEnum::CARDINAL, &[child.id()]).unwrap();
+                if kind == "sdl" {
+                    conn.change_property32(PropMode::REPLACE, w, motif, motif, &[2, 0, 0, 0, 0]).unwrap();
+                }
+                conn.map_window(w).unwrap();
+                copies.push((child, w));
+            }
+            conn.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            for (i, (_, w)) in copies.iter().enumerate() {
+                had_title_bar |= frame(*w).get(2).is_some_and(|t| *t > 0);
+                eprintln!("deco {kind} {i} before: {:?} frame {:?}", where_is(*w), frame(*w));
+            }
+            let mut placed = super::super::window::linux::Placed::default();
+            for (seat, ((child, _), rect)) in copies.iter().zip(halves).enumerate() {
+                assert!(super::super::window::linux::place(&mut placed, seat, child.id(), rect, true));
+            }
+            super::super::window::linux::show_all(&mut placed, true, true);
+            let mut off_late = 0;
+            for round in 0..16 {
+                std::thread::sleep(Duration::from_millis(500));
+                if kind == "again" && round == 3 {
+                    for (_, w) in &copies {
+                        conn.change_property32(PropMode::REPLACE, *w, motif, motif, &[2, 0, 1, 0, 0]).unwrap();
+                    }
+                    conn.flush().unwrap();
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                for (seat, ((child, w), rect)) in copies.iter().zip(halves).enumerate() {
+                    let now = where_is(*w);
+                    let f = frame(*w);
+                    let right = now == rect && f.iter().all(|e| *e == 0);
+                    if !right {
+                        eprintln!("deco {kind} {seat} round {round}: {now:?} frame {f:?}");
+                        off_late += usize::from(round >= 8);
+                    }
+                    super::super::window::linux::maintain(&mut placed, seat, child.id(), rect, true);
+                }
+            }
+            if off_late > 0 {
+                bad.push(format!("{kind}: off its half {off_late} times after settling"));
+            }
+            for (mut child, w) in copies {
+                let _ = conn.destroy_window(w);
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            conn.flush().unwrap();
+        }
+        assert!(had_title_bar, "KWin drew no title bar, so this shows nothing; KWin said: {}", tail(&dir.join("kwin.log")));
+        assert!(bad.is_empty(), "{bad:?}");
+    }
 }

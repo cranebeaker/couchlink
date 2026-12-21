@@ -137,6 +137,15 @@ jobs:
           mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
           dbus-run-session -- cargo test -p couchlinkd --bin couchlinkd --locked gamemode_linux -- --nocapture
 
+  title-bars:
+    # One window above the other in KWin 6 with KDE's title bars, as on the Steam Deck (issue 18).
+    name: Windows with title bars
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Placement test in an Arch container
+        run: docker run --rm --privileged -v /dev:/dev -v "$GITHUB_WORKSPACE:/w" -w /w archlinux:latest bash .github/scripts/arch-e2e.sh titlebars
+
   gamescope:
     # Ubuntu does not package gamescope; Arch does. The integration test with the copies inside a real gamescope
     # (headless backend, software Vulkan), each player with a virtual keyboard of their own.

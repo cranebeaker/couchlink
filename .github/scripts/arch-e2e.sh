@@ -18,6 +18,10 @@ packages=(git rust cmake make ninja pkgconf gcc python gamescope xcursor-themes 
 if [ "$mode" = proton ]; then
   packages+=(lib32-vulkan-swrast ttf-dejavu umu-launcher mingw-w64-gcc)
 fi
+if [ "$mode" = titlebars ]; then
+  # KWin 6 with KDE's own title bars, as the Steam Deck has.
+  packages+=(kwin breeze xorg-xwayland ttf-dejavu)
+fi
 pacman -Syu --noconfirm --needed "${packages[@]}" >/dev/null
 gamescope --version 2>&1 | head -1 || true
 
