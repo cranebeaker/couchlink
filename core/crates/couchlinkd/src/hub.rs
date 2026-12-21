@@ -1556,7 +1556,11 @@ player {}: {}", s.seat + 1, s.error.as_deref().unwrap_or_default());
                     can_turn_off: false,
                     seat: None,
                 });
-                self.restore_setup();
+                if self.session_info.active() {
+                    self.model.seats.try_rebind(&id, &remote_pad_key(&id), std::iter::empty());
+                } else {
+                    self.restore_setup();
+                }
                 self.sync_live_routing();
                 self.log(LogLevel::Info, format!("Controller connected from another PC: {name}"));
                 self.broadcast_state();
@@ -1569,7 +1573,7 @@ player {}: {}", s.seat + 1, s.error.as_deref().unwrap_or_default());
                 match seat {
                     Some(s) => {
                         if self.session_info.active() {
-                            self.model.seats.reserve_seat(s, None);
+                            self.model.seats.reserve_seat(s, Some(remote_pad_key(&id)));
                         }
                         self.log(LogLevel::Warn, format!("Controller disconnected: {} (on another PC)", dev.name));
                     }
@@ -1682,17 +1686,9 @@ player {}: {}", s.seat + 1, s.error.as_deref().unwrap_or_default());
             return;
         }
         let result = if self.session_info.active() {
-            // Mid-session, never spawn a new seat (no game copy exists for it):
-            // refill the first empty existing seat, or ignore if all active seats have devices.
-            let Some(seat) = self
-                .model
-                .seats
-                .seats()
-                .iter()
-                .position(|s| s.as_ref().is_some_and(|s| s.devices.is_empty()))
-            else {
-                return;
-            };
+            // No game copy exists for a new seat, so only one that lost its devices is filled.
+            let gamepad = self.model.seats.device(device).is_some_and(|d| d.kind == DeviceKind::Gamepad);
+            let Some(seat) = self.model.seats.seat_to_refill(gamepad) else { return };
             self.model.seats.assign(device, seat).map(|()| seat)
         } else {
             self.model.seats.join(device)
@@ -1734,6 +1730,11 @@ player {}: {}", s.seat + 1, s.error.as_deref().unwrap_or_default());
 
 fn err_text(e: SeatError) -> String {
     e.to_string()
+}
+
+/// The key another PC's controller is recognised by when it comes back: its id, which that PC gives it again.
+fn remote_pad_key(id: &str) -> String {
+    format!("path:{id}")
 }
 
 /// What stays the same for a device between runs: a keyboard's or mouse's id does, a controller's does not. None for

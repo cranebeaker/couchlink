@@ -183,6 +183,21 @@ impl SeatManager {
         std::array::from_fn(|i| self.has_reservation(i))
     }
 
+    /// The seat a press on an unseated device takes while a game runs: only a seat that has a copy, never a new one.
+    /// A controller goes to a seat that lost one and cannot get it back by itself (an Xbox controller has no lasting
+    /// name) before one whose own controller is known and may return. A keyboard or mouse only takes an empty seat that
+    /// is not waiting for a controller, so a key pressed on the PC's own keyboard never costs a player their place.
+    pub fn seat_to_refill(&self, gamepad: bool) -> Option<usize> {
+        let empty = |i: usize| self.seats[i].as_ref().is_some_and(|s| s.devices.is_empty());
+        if !gamepad {
+            return (0..MAX_SEATS).find(|&i| empty(i) && !self.has_reservation(i));
+        }
+        let nameless = |i: usize| {
+            self.seats[i].is_some() && self.reservations.iter().any(|r| r.seat == i && !r.key.as_deref().is_some_and(is_confident_key))
+        };
+        (0..MAX_SEATS).find(|&i| empty(i) && nameless(i)).or_else(|| (0..MAX_SEATS).find(|&i| nameless(i))).or_else(|| (0..MAX_SEATS).find(|&i| empty(i)))
+    }
+
     /// Automatically rebind a newly connected, unseated `device` to a reserved seat when `key` is a
     /// confident hardware identifier, matches exactly one reservation, and no other connected device
     /// already reports the same key. Returns the rebound seat on success.
@@ -780,6 +795,34 @@ mod tests {
         assert_eq!(m.try_rebind("pad:3", "serial:S2", ["serial:S1"]), Some(1));
         assert_eq!(m.seat_of("pad:3"), Some(1));
         assert!(!m.has_reservation(1));
+    }
+
+    #[test]
+    fn a_press_mid_session_refills_the_right_seat() {
+        let mut m = mgr(&[1, 2, 3, 4]);
+        for p in ["pad:1", "pad:2", "pad:3"] {
+            m.join(p).unwrap();
+        }
+        assert_eq!(m.seat_to_refill(true), None, "nobody is missing: no new seat");
+        m.remove_device("pad:1");
+        m.reserve_seat(0, Some("serial:S1".into()));
+        assert_eq!(m.seat_to_refill(false), None, "a keyboard never takes a seat that waits for its controller");
+        assert_eq!(m.seat_to_refill(true), Some(0));
+        m.remove_device("pad:2");
+        m.reserve_seat(1, Some("path:XInput#1".into()));
+        assert_eq!(m.seat_to_refill(true), Some(1), "the seat whose controller cannot be recognised goes first");
+        // Two controllers in one seat, one of them dropped: a press brings it back next to the other.
+        let mut m = mgr(&[1, 2]);
+        m.join("pad:1").unwrap();
+        m.assign("pad:2", 0).unwrap();
+        m.remove_device("pad:2");
+        m.reserve_seat(0, Some("path:XInput#1".into()));
+        assert_eq!(m.seat_to_refill(true), Some(0));
+        // A seat a keyboard left behind is free for a keyboard.
+        let mut m = mgr(&[1]);
+        m.join("pad:1").unwrap();
+        m.remove_device("pad:1");
+        assert_eq!(m.seat_to_refill(false), Some(0));
     }
 
     #[test]
