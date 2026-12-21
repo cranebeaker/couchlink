@@ -3,6 +3,20 @@
 What changed in each Couchlink release. Downloads and older notes are on the
 [releases page](https://github.com/cranebeaker/couchlink/releases).
 
+## Unreleased
+
+### Added
+
+- **Slay the Spire 2** has a recipe, for 2 to 4 players. By etcet.
+
+### Fixed
+
+- **A controller that drops out mid-game gets its player back** (issue 21, by etcet). The game no longer sees its
+  controller unplugged: it rests until the controller returns, and keys or buttons that were held are let go. A
+  controller Couchlink can recognise goes straight back to its player; an Xbox controller does after a button press.
+  A press never makes a new player in the middle of a game, and the PC's own keyboard never takes the place of a player
+  whose controller dropped out.
+
 ## 0.1.31
 
 ### Fixed
