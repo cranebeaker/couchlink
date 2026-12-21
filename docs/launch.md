@@ -141,7 +141,7 @@ seat's launch with that seat's variables (so a shared file is rewritten for each
 **files**: `copy` and `copy_dirs` (real copies, not links; a folder copies everything under it), `exclude_files` / `exclude_dirs` (left out of the copy; a bare name matches at
 any depth, a path matches only there; a file in both lists is refused), `per_seat`: `[{"path": "user.ini", "content": "fov=$FOV\n"}]` writes a real file into each seat's copy (without `content`, a fresh copy of the game's file),
 `saves`: relative paths, or paths under `$USERPROFILE`, `$DOCUMENTS`, `$APPDATA`, `$LOCALAPPDATA`. A machine path in `saves` is given to the hook as a redirect (the game's path, `<state>/instances/<recipe>/<seat>/saves/<path>`);
-the seat's folder starts as a copy of the real one (up to 1 GiB) and stays between sessions. `link: none` has no copies, so `per_seat`, `patches`, `copy_dirs` and `exclude_*` are refused with it.
+the seat's folder starts as a copy of the real one (up to 1 GiB) and stays between sessions. The links of a game that is gone or was not played for a week are removed when Couchlink starts (`copies_clean.rs`); files the game wrote stay. `link: none` has no copies, so `per_seat`, `patches`, `copy_dirs` and `exclude_*` are refused with it.
 
 **patches** (`files.patches`, strictly limited): `{"file", "purpose", "find": {"hex"|"text"|"utf16"}, "replace": {...|"zeros": true}, "sha256", "count"}`. The original is read from the real install and must
 contain `find` exactly `count` times (default 1) and, if given, have that sha256, otherwise nothing is patched; `replace` has the same length; only the seat's copy is written, never the install. `purpose` is required and is one of

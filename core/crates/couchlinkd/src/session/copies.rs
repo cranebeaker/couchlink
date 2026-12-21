@@ -19,6 +19,8 @@ pub struct SyncStats {
     pub skipped: usize,
     /// Files left out because the recipe excludes them (or their folder).
     pub excluded: usize,
+    /// Links to files the game no longer has, taken out.
+    pub removed: usize,
 }
 
 /// What the recipe leaves out of the copies (`files.exclude_files`, `files.exclude_dirs`). A name without a
@@ -55,14 +57,29 @@ impl Excludes {
 
 /// (size, modified time in ms) of the source file a real copy was made from. When the source still
 /// matches, the copy is left alone, so edits the game made to its own copy survive.
-type Stamp = (u64, u128);
+pub(super) type Stamp = (u64, u128);
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct Manifest {
-    copies: BTreeMap<String, Stamp>,
+pub(super) fn stamp(m: &std::fs::Metadata) -> Stamp {
+    (m.len(), mtime_ms(m))
 }
 
-fn manifest_path(instances: &Path, seat: usize) -> PathBuf {
+/// The folder at the root of a drive that holds the copies of the games on it.
+pub(super) const DRIVE_COPIES: &str = ".couchlink-copies";
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Manifest {
+    pub copies: BTreeMap<String, Stamp>,
+    /// The game folder the copy was made from, and every file linked from it. Lists from before 0.1.31 have neither.
+    #[serde(default)]
+    pub source: Option<PathBuf>,
+    #[serde(default)]
+    pub links: BTreeMap<String, Stamp>,
+    /// The links were taken out (`copies_clean`) and the game was not played since.
+    #[serde(default)]
+    pub cleaned: bool,
+}
+
+pub(super) fn manifest_path(instances: &Path, seat: usize) -> PathBuf {
     instances.join(format!("{seat}.copies.json"))
 }
 
@@ -76,13 +93,29 @@ pub fn seat_dir(instances: &Path, seat: usize) -> PathBuf {
 pub fn sync(src: &Path, instances: &Path, seat: usize, copy: &[String], exclude: &Excludes, stop: &AtomicBool) -> Result<SyncStats, String> {
     let dst = seat_dir(instances, seat);
     check_same_volume(src, &dst)?;
+    let _busy = super::copies_clean::begin_sync();
     std::fs::create_dir_all(&dst).map_err(|e| format!("cannot create {}: {e}", dst.display()))?;
     let mpath = manifest_path(instances, seat);
     let mut manifest: Manifest = std::fs::read_to_string(&mpath).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let copy: Vec<String> = copy.iter().map(|c| norm(c)).collect();
     let mut stats = SyncStats::default();
-    let mut ctx = Ctx { copy: &copy, exclude, manifest: &mut manifest, stats: &mut stats, stop, src_root: src, dst_root: &dst };
+    let before = std::mem::take(&mut manifest.links);
+    let own = instances.parent().unwrap_or(instances);
+    let mut ctx = Ctx { copy: &copy, exclude, manifest: &mut manifest, stats: &mut stats, stop, src_root: src, dst_root: &dst, own };
     ctx.walk(src, &dst, "")?;
+    // A file the game no longer has (an update, removed content) would live on through its link, and take up space.
+    for (rel, was) in before {
+        if manifest.links.contains_key(&rel) || manifest.copies.contains_key(&rel) {
+            continue;
+        }
+        let old = dst.join(&rel);
+        if old.symlink_metadata().is_ok_and(|m| m.is_file() && stamp(&m) == was) && unlink(&old).is_ok() {
+            stats.removed += 1;
+        }
+    }
+    manifest.source = Some(src.to_path_buf());
+    manifest.cleaned = false;
+    super::copies_clean::write_note(own);
     let text = serde_json::to_string(&manifest).expect("serialise manifest");
     std::fs::write(&mpath, text).map_err(|e| format!("cannot write {}: {e}", mpath.display()))?;
     Ok(stats)
@@ -100,6 +133,8 @@ struct Ctx<'a> {
     stop: &'a AtomicBool,
     src_root: &'a Path,
     dst_root: &'a Path,
+    /// Where Couchlink keeps copies: never part of a game, even when the game's folder holds it.
+    own: &'a Path,
 }
 
 impl Ctx<'_> {
@@ -120,6 +155,8 @@ impl Ctx<'_> {
             let child_rel = if rel.is_empty() { name.to_string_lossy().to_string() } else { format!("{rel}/{}", name.to_string_lossy()) };
             let ft = entry.file_type().map_err(|e| format!("cannot read {}: {e}", entry.path().display()))?;
             if ft.is_symlink() {
+                self.stats.skipped += 1;
+            } else if ft.is_dir() && (name.eq_ignore_ascii_case(DRIVE_COPIES) || entry.path() == self.own) {
                 self.stats.skipped += 1;
             } else if ft.is_dir() && self.exclude.dir(&child_rel) {
                 self.drop_excluded_dir(&entry.path(), &dst.join(&name), &child_rel);
@@ -181,12 +218,14 @@ impl Ctx<'_> {
         if let Some(dm) = &dst_meta {
             if self.manifest.copies.remove(rel).is_none() && (dm.len(), mtime_ms(dm)) == stamp {
                 self.stats.kept += 1;
+                self.manifest.links.insert(rel.to_string(), stamp);
                 return Ok(());
             }
             remove_file(dst)?;
         }
         std::fs::hard_link(src, dst).map_err(|e| link_error(e, src, dst, self.src_root, self.dst_root))?;
         self.stats.linked += 1;
+        self.manifest.links.insert(rel.to_string(), stamp);
         Ok(())
     }
 }
@@ -204,6 +243,12 @@ fn clear_readonly(p: &Path) {
             let _ = std::fs::set_permissions(p, perms);
         }
     }
+}
+
+/// Removes one link. The read-only mark is shared with the installed game's file, so it is only cleared when Windows
+/// will not remove the link otherwise.
+pub(super) fn unlink(p: &Path) -> Result<(), String> {
+    if std::fs::remove_file(p).is_ok() { Ok(()) } else { remove_file(p) }
 }
 
 fn remove_file(p: &Path) -> Result<(), String> {
@@ -250,7 +295,7 @@ pub fn instances_root(state_dir: &Path, game_dir: &Path) -> PathBuf {
         && a != b
         && let Some(root) = drive_root(game_dir)
     {
-        return root.join(".couchlink-copies");
+        return root.join(DRIVE_COPIES);
     }
     home
 }
@@ -429,6 +474,37 @@ mod tests {
     }
 
     #[test]
+    fn files_the_game_no_longer_has_leave_the_copy() {
+        let root = temp("stale");
+        let game = root.join("game");
+        let inst = root.join("instances").join("g");
+        write(&game.join("a.bin"), "a");
+        write(&game.join("old.pak"), "old");
+        sync(&game, &inst, 0, &[], &Excludes::default(), &GO).unwrap();
+        write(&seat_dir(&inst, 0).join("slot.sav"), "save");
+        std::fs::remove_file(game.join("old.pak")).unwrap();
+        let s = sync(&game, &inst, 0, &[], &Excludes::default(), &GO).unwrap();
+        assert_eq!(s, SyncStats { kept: 1, removed: 1, ..Default::default() });
+        assert!(!seat_dir(&inst, 0).join("old.pak").exists() && seat_dir(&inst, 0).join("slot.sav").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_copy_never_holds_couchlinks_own_copies() {
+        let root = temp("nested");
+        // The state folder, and a drive's copies, inside the "game".
+        let inst = root.join("instances").join("g");
+        write(&root.join("game.exe"), "exe");
+        write(&root.join(DRIVE_COPIES).join("other/0/x.pak"), "x");
+        for seat in 0..2 {
+            let s = sync(&root, &inst, seat, &[], &Excludes::default(), &GO).unwrap();
+            assert_eq!((s.linked, s.skipped), (1, 2));
+        }
+        assert!(!seat_dir(&inst, 1).join("instances").exists() && !seat_dir(&inst, 1).join(DRIVE_COPIES).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn stopping_aborts_the_copy() {
         let root = temp("stop");
         let game = root.join("game");
@@ -453,7 +529,7 @@ mod tests {
         let mut st = SyncStats::default();
         let copy = vec![norm("Config\\Saves/"), norm("a.ini")];
         let ex = Excludes::default();
-        let ctx = Ctx { copy: &copy, exclude: &ex, manifest: &mut m, stats: &mut st, stop: &stop, src_root: Path::new("."), dst_root: Path::new(".") };
+        let ctx = Ctx { copy: &copy, exclude: &ex, manifest: &mut m, stats: &mut st, stop: &stop, src_root: Path::new("."), dst_root: Path::new("."), own: Path::new("x") };
         assert!(ctx.is_copy("config/saves/x.sav"));
         assert!(ctx.is_copy("CONFIG/Saves"));
         assert!(ctx.is_copy("A.ini"));

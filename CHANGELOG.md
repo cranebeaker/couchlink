@@ -3,6 +3,21 @@
 What changed in each Couchlink release. Downloads and older notes are on the
 [releases page](https://github.com/cranebeaker/couchlink/releases).
 
+## 0.1.31
+
+### Fixed
+
+- **A launcher's whole library is no longer copied for every player.** When LaunchBox (or another launcher), a whole
+  drive or a folder full of games was added as one game, each player's copy held everything in it. Couchlink now says
+  why it cannot add such a folder, and ignores one an older version added; a game that lies loose in one needs a
+  folder of its own. Reported by ShadySaiyan and Pax.
+- **Copies let go of games you do not play.** Copies are links to the installed game and take almost no extra space,
+  but they kept a game's files on the disk after it was uninstalled. Links of games that are gone, or were not played
+  for a week, are now removed when Couchlink starts and come back at the next start of the game. Saves stay. Files
+  an update removes from a game leave the copies too, and a note in the folder explains the size Windows shows.
+- **Paradox games start the game, not the Paradox launcher** (Crusader Kings and others under "Try it"), and every
+  player gets their own settings and saves folder.
+
 ## 0.1.30
 
 ### Added

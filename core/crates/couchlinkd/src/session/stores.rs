@@ -183,7 +183,30 @@ fn own_file(state_dir: &Path) -> PathBuf {
 
 /// The folders the player added (`add_game`).
 pub fn own_games(state_dir: &Path) -> Vec<OtherGame> {
-    std::fs::read_to_string(own_file(state_dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let all: Vec<OtherGame> = std::fs::read_to_string(own_file(state_dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    // Versions before 0.1.31 took a launcher's or a whole library's folder for one game.
+    all.into_iter().filter(|g| not_one_game(&g.dir).is_none()).collect()
+}
+
+/// Programs that start games and keep them (or their emulators) in their own folder.
+const LAUNCHERS: [&str; 7] =
+    ["LaunchBox.exe", "BigBox.exe", "Playnite.DesktopApp.exe", "Playnite.FullscreenApp.exe", "steam.exe", "GalaxyClient.exe", "EpicGamesLauncher.exe"];
+
+/// Names of folders that hold many games, not one.
+const LIBRARIES: [&str; 9] = ["games", "roms", "emulators", "steamapps", "common", "program files", "program files (x86)", "downloads", "desktop"];
+
+/// Why a folder is not one game: every player's copy would hold everything in it, a launcher's whole library say.
+fn not_one_game(dir: &Path) -> Option<String> {
+    let shown = dir.display();
+    let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+        return Some(format!("{shown} is a whole drive, not a game's folder. Move the game into a folder of its own, then add it again"));
+    };
+    if LAUNCHERS.iter().any(|l| dir.join(l).is_file()) {
+        return Some(format!("{shown} is a launcher's folder, not a game's. Add the game itself, or let Couchlink watch the launcher"));
+    }
+    let has_folders = || std::fs::read_dir(dir).is_ok_and(|mut rd| rd.any(|e| e.is_ok_and(|e| e.file_type().is_ok_and(|t| t.is_dir()))));
+    (LIBRARIES.contains(&name.as_str()) && has_folders())
+        .then(|| format!("{shown} holds other things besides this game. Move the game into a folder of its own, then add it again"))
 }
 
 fn save_own(state_dir: &Path, games: &[OtherGame]) -> Result<(), String> {
@@ -206,6 +229,9 @@ pub fn add_own(state_dir: &Path, path: &Path, name: Option<&str>) -> Result<Othe
     } else {
         return Err(format!("{} does not exist", path.display()));
     };
+    if let Some(why) = not_one_game(&dir) {
+        return Err(why);
+    }
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in dir.display().to_string().to_lowercase().bytes() {
         h ^= b as u64;
@@ -394,6 +420,32 @@ mod tests {
         assert_eq!(own_games(&state).len(), 0);
         let _ = std::fs::remove_dir_all(&state);
         let _ = std::fs::remove_dir_all(game.parent().unwrap());
+    }
+
+    #[test]
+    fn a_launcher_or_a_library_is_not_a_game() {
+        let state = temp("lib-state");
+        let lib = temp("lib");
+        let lb = lib.join("LaunchBox");
+        let emu = lb.join("Emulators").join("PCSX2");
+        let loose = lib.join("Games");
+        for d in [&emu, &loose.join("Other")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for f in [lb.join("LaunchBox.exe"), emu.join("pcsx2.exe"), loose.join("loose.exe")] {
+            std::fs::write(f, vec![0u8; 2048]).unwrap();
+        }
+        assert!(add_own(&state, &lb.join("LaunchBox.exe"), None).unwrap_err().contains("launcher"));
+        assert!(add_own(&state, &loose.join("loose.exe"), None).unwrap_err().contains("folder of its own"));
+        assert!(not_one_game(Path::new("/")).unwrap().contains("whole drive"));
+        let g = add_own(&state, &emu.join("pcsx2.exe"), None).unwrap();
+        assert_eq!(g.dir, emu, "a program inside a launcher's folder is its own game");
+        // One an older version added is not used any more.
+        let bad = OtherGame { source: "own".into(), id: "1".into(), name: "LaunchBox".into(), dir: lb, exe: Some("LaunchBox.exe".into()) };
+        save_own(&state, &[bad, g.clone()]).unwrap();
+        assert_eq!(own_games(&state), vec![g]);
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&lib);
     }
 
     #[test]

@@ -217,6 +217,7 @@ fn run(args: Args) -> Result<(), String> {
             eprintln!("couchlinkd: {text}");
             logfile::write("warn", &text);
         }
+        cfg.clean_copies();
         cfg
     };
     let (sdl_tx, mut sdl_rx) = unbounded_channel::<sdl::SdlEvent>();

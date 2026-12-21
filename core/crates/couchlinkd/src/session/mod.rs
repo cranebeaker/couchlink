@@ -13,6 +13,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod copies;
+mod copies_clean;
 pub mod edits;
 pub mod launch;
 #[cfg(not(target_os = "linux"))]
@@ -352,6 +353,23 @@ impl Config {
         }
         let fps_limit = (state.fps_limit > 0).then_some(state.fps_limit).or(recipe.window.fps_limit);
         Ok(Plan { recipe, game_dir, seats, state_dir: self.state_dir.clone(), options, fps_limit })
+    }
+
+    /// Takes out the links of copies nobody plays (see `copies_clean`), in the background: a big library takes a while.
+    pub fn clean_copies(&self) {
+        // Test runs leave the PC's real copies alone.
+        if std::env::var("COUCHLINK_TRY_GAMES").is_ok_and(|v| v == "0") {
+            return;
+        }
+        let state_dir = self.state_dir.clone();
+        std::thread::spawn(move || {
+            let own: Vec<String> = stores::own_games(&state_dir).iter().map(|g| g.recipe_id()).collect();
+            let gone = |id: &str| id.starts_with("try-own-") && !own.iter().any(|o| o == id);
+            let removed = copies_clean::clean(&copies_clean::roots(&state_dir), &gone);
+            if removed > 0 {
+                crate::logfile::write("info", &format!("took out {removed} link(s) of game copies not played for a week or no longer installed"));
+            }
+        });
     }
 
     /// Undo whatever an earlier run left in the journal. Blocks while it works.

@@ -144,7 +144,7 @@ fn is_tool(name: &str) -> bool {
 fn not_the_game(file: &str) -> bool {
     let n = file.to_lowercase();
     ["unins", "setup", "crash", "report", "redist", "vcredist", "dxsetup", "dotnet", "prereq", "easyanticheat", "battleye",
-     "helper", "cefprocess", "webhelper", "updater", "installer", "touchup", "server", "couchlink", "clprobe"]
+     "helper", "cefprocess", "webhelper", "updater", "installer", "touchup", "server", "couchlink", "clprobe", "dowser"]
         .iter()
         .any(|t| n.contains(t))
 }
@@ -233,7 +233,8 @@ pub fn steam_program(install_dir: &Path, game: &str, from_steam: Option<&str>) -
     let steam = from_steam.filter(|e| install_dir.join(e).is_file()).map(str::to_string);
     let guess = guess_exe_named(install_dir, game);
     match (steam, guess) {
-        (Some(s), Some(g)) if s.to_lowercase().contains("launcher") && g != s => Some(g),
+        // Paradox's launcher (Crusader Kings, Stellaris and others) is called dowser.exe.
+        (Some(s), Some(g)) if ["launcher", "dowser"].iter().any(|l| s.to_lowercase().contains(l)) && g != s => Some(g),
         (Some(s), _) => Some(s),
         (None, g) => g,
     }
@@ -400,6 +401,14 @@ pub fn program_in(game_dir: &Path, exe: &str) -> Option<String> {
     (safe && game_dir.join(&rel).is_file()).then_some(rel)
 }
 
+/// Where a Paradox strategy game (it comes with their launcher, `dowser.exe`) keeps settings, mods and saves. Two copies
+/// writing the same folder overwrite each other, so every player gets one, started as a copy of the PC's own.
+fn paradox_data(install_dir: &Path, game: &str) -> Option<String> {
+    let paradox = ["dowser.exe", "launcher/dowser.exe"].iter().any(|l| install_dir.join(l).is_file());
+    let plain = !game.contains(['$', '/', '\\', ':']);
+    (paradox && plain).then(|| format!("$DOCUMENTS/Paradox Interactive/{game}"))
+}
+
 /// "Try it" recipes for every installed Steam game no recipe covers.
 pub fn try_recipes(known: &[Recipe]) -> Vec<Recipe> {
     let covered: std::collections::HashSet<u32> = known.iter().filter_map(|r| r.matching.steam_app_id).collect();
@@ -420,7 +429,9 @@ pub fn try_recipes(known: &[Recipe]) -> Vec<Recipe> {
                 None
             };
             let exe = native.or_else(|| steam_program(&a.install_dir, &a.name, windows.get(&a.app_id).map(String::as_str)))?;
-            try_recipe(a.app_id, &a.name, &exe)
+            let mut r = try_recipe(a.app_id, &a.name, &exe)?;
+            r.files.saves.extend(paradox_data(&a.install_dir, &a.name));
+            Some(r)
         })
         .collect();
     out.sort_by(|a, b| a.game.to_lowercase().cmp(&b.game.to_lowercase()));
@@ -692,6 +703,14 @@ mod tests {
         assert_eq!(guess_exe_named(&g, "Dying Light").as_deref(), Some("DyingLightGame.exe"), "named like the game wins");
         assert!(program_choices(&g, "Dying Light").iter().all(|e| !e.contains("couchlink")));
         assert_eq!(steam_program(&g, "Dying Light", Some("DyingLightGame.exe")).as_deref(), Some("DyingLightGame.exe"));
+        let ck = g.join("ck");
+        std::fs::create_dir_all(ck.join("binaries")).unwrap();
+        std::fs::write(ck.join("dowser.exe"), vec![0u8; 3 << 20]).unwrap();
+        std::fs::write(ck.join("binaries/ck3.exe"), vec![0u8; 2 << 20]).unwrap();
+        assert_eq!(steam_program(&ck, "Crusader Kings III", Some("dowser.exe")).as_deref(), Some("binaries/ck3.exe"), "the game, not Paradox's launcher");
+        assert_eq!(paradox_data(&ck, "Crusader Kings III").as_deref(), Some("$DOCUMENTS/Paradox Interactive/Crusader Kings III"));
+        assert_eq!(paradox_data(&g, "Dying Light"), None);
+        std::fs::remove_dir_all(&ck).unwrap();
         assert_eq!(steam_program(&g, "Dying Light", Some("gone.exe")).as_deref(), Some("DyingLightGame.exe"), "a missing Steam exe falls back");
         assert_eq!(program_in(&g, "DevTools.exe").as_deref(), Some("DevTools.exe"));
         assert_eq!(program_in(&g, &g.join("DevTools.exe").display().to_string()).as_deref(), Some("DevTools.exe"), "a full path inside the folder");
