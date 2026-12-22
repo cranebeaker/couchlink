@@ -11,6 +11,10 @@ What changed in each Couchlink release. Downloads and older notes are on the
 
 ### Fixed
 
+- **Crusader Kings III closed right after it started.** The game keeps the window procedure it finds on its window and
+  calls it for what it does not handle itself. It found Couchlink's, which called the game again, round and round until
+  the game crashed. The game now sees its own procedure, and Couchlink's no longer answers itself. Other games that set
+  up their window the same way are helped too. Reported by Pax.
 - **A controller that drops out mid-game gets its player back** (issue 21, by etcet). The game no longer sees its
   controller unplugged: it rests until the controller returns, and keys or buttons that were held are let go. A
   controller Couchlink can recognise goes straight back to its player; an Xbox controller does after a button press.
