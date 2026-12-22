@@ -3,7 +3,7 @@
 What changed in each Couchlink release. Downloads and older notes are on the
 [releases page](https://github.com/cranebeaker/couchlink/releases).
 
-## Unreleased
+## 0.1.32
 
 ### Added
 
