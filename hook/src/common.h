@@ -162,6 +162,11 @@ void PadsModuleLoaded(HMODULE m, const wchar_t* path);  // GameInput.dll, when p
 HWND FindMainWindow();
 // Focus faking: rewrites a posted "you lost focus" message. True when something changed.
 bool FocusFixPosted(MSG* m);
+// The desktop's own pointer over this copy: hidden while the copy draws its own cursor. Every player's mouse moves that
+// one pointer, so it would wander over the game next to the players' cursors.
+bool KbmHidesRealPointer();
+// Hides it now (for WM_SETCURSOR, whose default sets the window class's cursor without the game's SetCursor).
+void KbmHideRealPointer();
 // Keyboard and mouse feed. Filter: false = drop the message (real input), true = keep (possibly rewritten).
 bool KbmFilterMessage(MSG* m);
 // True once for a WM_KEYDOWN / WM_SYSKEYDOWN the feed delivered (the hook posts the WM_CHAR itself).

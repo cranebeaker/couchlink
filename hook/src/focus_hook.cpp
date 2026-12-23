@@ -153,6 +153,10 @@ LRESULT CALLBACK SubclassProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     InGame here(h, msg, w, l);
     LRESULT r = wide ? CallWindowProcW(orig, h, msg, w, l) : CallWindowProcA(orig, h, msg, w, l);
     if (msg == WM_NCDESTROY) RemovePropW(h, kProp);
+    if (msg == WM_SETCURSOR && LOWORD(l) == HTCLIENT && KbmHidesRealPointer()) {
+        KbmHideRealPointer();
+        return TRUE;
+    }
     return r;
 }
 

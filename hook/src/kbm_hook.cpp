@@ -806,11 +806,17 @@ int WINAPI d_ShowCursor(BOOL show) {
     return g_s.show_count;  // the real counter would hide the desktop's cursor over this window
 }
 HCURSOR WINAPI d_SetCursor(HCURSOR h) {
+    HCURSOR before;
     {
         Guard g;
+        before = g_s.hcursor;
         g_s.cursor_set = true;
         g_s.hcursor = h;
         PublishCursor(g_s.anchor);
+    }
+    if (KbmHidesRealPointer()) {
+        o_SetCursor(nullptr);
+        return before;
     }
     return o_SetCursor(h);
 }
@@ -968,6 +974,10 @@ void KbmDiMouseState(int32_t* x, int32_t* y, int32_t* z, uint8_t buttons[8], boo
     for (int i = 0; i < 8; ++i) buttons[i] = (i < 5 && (g_s.buttons & (1u << i))) ? 0x80 : 0;
     if (consume) g_s.di_dx = g_s.di_dy = g_s.di_dz = 0;
 }
+
+bool KbmHidesRealPointer() { return g_kbm && g_cfg.fake_cursor && o_SetCursor && !SteamOverlayTakesRealInput(); }
+
+void KbmHideRealPointer() { o_SetCursor(nullptr); }
 
 KbmCursorView KbmCursor() {
     KbmCursorView v;
