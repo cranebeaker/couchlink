@@ -3,6 +3,21 @@
 What changed in each Couchlink release. Downloads and older notes are on the
 [releases page](https://github.com/cranebeaker/couchlink/releases).
 
+## 0.1.34
+
+### Fixed
+
+- **Two mice pulling at each other's cursors.** A gaming mouse has a keyboard part for its macro keys, and Couchlink
+  listed such a mouse as a keyboard. Left without a player, it moved the cursor of whichever game was under the
+  pointer. It is now listed as the mouse it is; put it on its player once more. Reported by Pax.
+- **Keyboards that do not exist.** A laptop's keyboard and the chip behind its Fn keys and lights are now one keyboard
+  in Players.
+- **Steam's overlay opening by itself.** After a player closed it with the mouse, their copy kept listening to everyone's
+  real keyboard. A Shift key could also stay held when its keyboard was moved to another player or unplugged, which made
+  the next Tab open the overlay. Alt+Shift+Tab no longer opens it either.
+- **Grand Theft Auto V** says why it cannot be played this way before anything starts, instead of ERR_NO_LAUNCHER: it
+  only starts from Rockstar's own launcher.
+
 ## 0.1.33
 
 ### Fixed

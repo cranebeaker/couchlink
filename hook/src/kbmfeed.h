@@ -43,7 +43,8 @@ struct KbmHeader {
     uint32_t cursor_visible;  // 40  1 when the game currently wants a visible cursor (written by the hook)
     uint32_t events_seen;     // 44  events the hook has consumed (the first reader's count)
     uint32_t hook_pid;        // 48  process that wrote cursor_x/y
-    uint32_t reserved0[3];    // 52
+    uint32_t overlay_closed;  // 52  1: the player closed Steam's overlay without its keys (written by the hook)
+    uint32_t reserved0[2];    // 56
     uint64_t dev_handles[8];  // 64  raw input device handle of each device (RAWINPUTHEADER::hDevice), 0 = unknown
 };
 

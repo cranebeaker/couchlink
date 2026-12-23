@@ -318,9 +318,15 @@ impl Config {
         if plain {
             let mut recipe = recipes::plain_recipe(&recipe, &game_dir).ok_or_else(|| format!("no program to start was found in the folder of {} ({})", recipe.game, game_dir.display()))?;
             recipes::apply_steam_choice(&self.state_dir, &mut recipe, &game_dir);
+            if let Some(why) = recipes::cannot_start(&recipe.launch.exe) {
+                return Err(why.to_string());
+            }
             let seats = plan_seats(state, &recipe, dev)?;
             let fps_limit = (state.fps_limit > 0).then_some(state.fps_limit);
             return Ok(Plan { recipe, game_dir, seats, state_dir: self.state_dir.clone(), options: BTreeMap::new(), fps_limit });
+        }
+        if let Some(why) = recipes::cannot_start(&recipe.launch.exe).filter(|_| recipe.source == "try") {
+            return Err(why.to_string());
         }
         // The helpers the recipe looks for come first: their step is the one the player is most likely missing.
         let mut recipe = recipe;

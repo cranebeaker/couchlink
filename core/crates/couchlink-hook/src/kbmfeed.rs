@@ -129,6 +129,7 @@ mod imp {
     const O_CURSOR_VISIBLE: usize = 40;
     const O_EVENTS_SEEN: usize = 44;
     const O_HOOK_PID: usize = 48;
+    const O_OVERLAY_CLOSED: usize = 52;
     const O_DEV_HANDLES: usize = 64;
 
     /// Owner (writer) of one kbm feed section.
@@ -266,6 +267,15 @@ mod imp {
         pub fn hook_pid(&self) -> u32 {
             self.rd32(O_HOOK_PID)
         }
+
+        /// True once after the player closed Steam's overlay in the copy without its keys (with the mouse, say).
+        pub fn take_overlay_closed(&mut self) -> bool {
+            let closed = self.rd32(O_OVERLAY_CLOSED) != 0;
+            if closed {
+                self.wr32(O_OVERLAY_CLOSED, 0);
+            }
+            closed
+        }
     }
 
     impl Drop for KbmFeed {
@@ -318,6 +328,9 @@ mod stub {
         }
         pub fn hook_pid(&self) -> u32 {
             0
+        }
+        pub fn take_overlay_closed(&mut self) -> bool {
+            false
         }
     }
 }

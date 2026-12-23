@@ -888,6 +888,7 @@ impl Run {
     /// frames. Every copy believes it has the focus anyway (the hook), so the focus goes back to the desktop. Not when
     /// someone plays on the desktop's own keyboard and mouse, who needs the real focus.
     fn keep_focus_off_copies(&mut self) {
+        super::rawkbm::check_overlay_closed();
         // A player using Steam's overlay keeps their copy in front until they close it.
         if self.seats.iter().any(|s| s.plan.devices.iter().any(|d| d == "kbm:system")) || super::rawkbm::overlay_copy().is_some() {
             return;

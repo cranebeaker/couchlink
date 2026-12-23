@@ -6,6 +6,10 @@
 // (ISteamFriends::ActivateGameOverlay), while the daemon brings the copy in front for the player to use it. Closing is
 // Steam's own: Shift+Tab or Esc reach the overlay for real then.
 //
+// The player may close it another way too (its close button, a click beside it). Steam tells the game then
+// (GameOverlayActivated_t), and the hook listens as well: otherwise it would take the overlay for open from then on, so
+// everyone's real keys and mouse would keep reaching this copy, and any player's Shift+Tab would open the overlay here.
+//
 // The interfaces come from steamclient itself in one fixed version (SteamClient017, SteamFriends017), which Steam
 // keeps serving whatever version the game's steam_api was built with.
 #include "common.h"
@@ -63,6 +67,48 @@ DWORD WINAPI OpenOverlay(LPVOID) {
     return 0;
 }
 
+// Laid out as the Steamworks SDK's CCallbackBase (steam_api_common.h): the two Run in this order, then the size.
+class SteamCallback {
+public:
+    virtual void Run(void* param) = 0;
+    virtual void Run(void* param, bool io_failure, uint64_t call) = 0;
+    virtual int GetCallbackSizeBytes() = 0;
+
+protected:
+    uint8_t flags_ = 0;
+    int id_ = 0;
+};
+
+constexpr int kGameOverlayActivated = 331;  // GameOverlayActivated_t; its first byte says whether the overlay is open
+std::atomic<ULONGLONG> g_closed_at{0};
+
+class OverlayActivated final : public SteamCallback {
+public:
+    void Run(void* param) override {
+        if (!param || *static_cast<const uint8_t*>(param) != 0) return;
+        if (!g_open.exchange(false)) return;  // closed with its keys: known already
+        g_closed_at = GetTickCount64();
+        g_real_until = 0;
+        if (g_kbm) g_kbm->overlay_closed = 1;
+    }
+    void Run(void* param, bool, uint64_t) override { Run(param); }
+    int GetCallbackSizeBytes() override { return 16; }
+};
+
+// Called on the thread that reads the game's input. The object lives as long as the game: Steam keeps the pointer.
+void ListenForClosing() {
+    static std::atomic<bool> done{false};
+    HMODULE api = GetModuleHandleW(kApi);
+    if (!api || done.exchange(true)) return;
+    auto reg = reinterpret_cast<void(__cdecl*)(void*, int)>(GetProcAddress(api, "SteamAPI_RegisterCallback"));
+    if (!reg) {
+        Note("Shift+Tab: this game's Steam cannot tell when the overlay closes");
+        return;
+    }
+    static OverlayActivated* listener = new OverlayActivated;
+    reg(static_cast<SteamCallback*>(listener), kGameOverlayActivated);
+}
+
 }  // namespace
 
 bool SteamOverlayTakesRealInput() {
@@ -76,12 +122,15 @@ void SteamOverlayKey(uint16_t vk, bool shift) {
         return;
     }
     if (vk != VK_TAB || !shift) return;
+    // The Shift+Tab that just closed it, coming through the feed after Steam's word of it.
+    if (GetTickCount64() - g_closed_at.load() < 500) return;
     // Shift+Tab again closes it: the copy is in front by then, so the overlay takes that one from the keyboard itself.
     // The real keys keep reaching the copy a moment longer, since this feed event may come before them.
     if (g_open.exchange(!g_open.load())) {
         g_real_until = GetTickCount64() + 1500;
         return;
     }
+    ListenForClosing();
     HANDLE t = CreateThread(nullptr, 0, OpenOverlay, nullptr, 0, nullptr);
     if (t) CloseHandle(t);
 }

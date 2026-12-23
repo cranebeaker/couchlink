@@ -320,6 +320,14 @@ pub fn plain_recipe(r: &Recipe, game_dir: &Path) -> Option<Recipe> {
     try_recipe_with(&r.id, &r.game, &exe, r.matching.steam_app_id)
 }
 
+/// Why a game's program cannot be started by itself, for the ones known to refuse (said before anything is copied).
+pub fn cannot_start(exe: &str) -> Option<&'static str> {
+    let file = exe.rsplit(['/', '\\']).next().unwrap_or(exe).to_lowercase();
+    ["gta5.exe", "gta5_enhanced.exe"].contains(&file.as_str()).then_some(
+        "Grand Theft Auto V only starts from the Rockstar Games Launcher and refuses to start by itself, so Couchlink cannot run a copy of it for each player",
+    )
+}
+
 /// The programs the player picked for "Try it" games (`<state>/programs.json`: recipe id to program, relative to the
 /// game folder).
 pub fn picked_programs(state_dir: &Path) -> std::collections::BTreeMap<String, String> {

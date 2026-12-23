@@ -31,7 +31,7 @@
 //! rule; the keys and buttons a copy already holds are still let go.
 //!
 //! Limits: devices that Windows merges (for example a laptop's touchpad and keyboard) are as many raw devices as the
-//! driver reports; a gaming mouse often shows up as a keyboard as well, which is harmless. Absolute pointing
+//! driver reports; a gaming mouse often has a keyboard part as well (its macro keys), see [`kind_of`]. Absolute pointing
 //! devices (remote desktop, tablets) are turned into relative movement. Raw Input does not stop the real keyboard
 //! and mouse from also acting on the desktop: the hook in the copy ignores them, other programs still see them.
 
@@ -115,6 +115,9 @@ pub fn path_name(kind: Kind, path: &str) -> String {
     if up.contains("ACPI#PNP0303") || up.contains("ACPI#MSFT") || up.contains("ACPI#PNP0F") {
         return format!("Built-in {} (PS/2)", what.to_lowercase());
     }
+    if up.contains("ACPI#") {
+        return format!("Built-in {}", what.to_lowercase());
+    }
     if up.contains("ROOT#RDP_KBD") || up.contains("ROOT#RDP_MOU") {
         return format!("Remote desktop {}", what.to_lowercase());
     }
@@ -185,23 +188,76 @@ pub fn group_key(i: &Interface) -> String {
     }
 }
 
+/// What a device with both a keyboard and a mouse part is. Gaming mice have a keyboard part for their macro keys, and
+/// some keyboards have a mouse part. The device's name says it, else its first part does (a mouse's own part comes
+/// before its extras, and so does a keyboard's). `parts` is each part's kind, its place in the device and its name.
+pub fn kind_of<'a>(parts: impl Iterator<Item = (Kind, u32, Option<&'a str>)>) -> Kind {
+    let parts: Vec<_> = parts.collect();
+    let first = |kind: Kind| parts.iter().filter(|p| p.0 == kind).map(|p| p.1).min();
+    let (keys, mouse) = match (first(Kind::Keyboard), first(Kind::Mouse)) {
+        (Some(k), Some(m)) => (k, m),
+        (None, Some(_)) => return Kind::Mouse,
+        _ => return Kind::Keyboard,
+    };
+    let named = |what: &str| parts.iter().any(|p| p.2.is_some_and(|n| n.to_lowercase().contains(what)));
+    if named("keyboard") {
+        Kind::Keyboard
+    } else if named("mouse") || mouse < keys {
+        Kind::Mouse
+    } else {
+        Kind::Keyboard
+    }
+}
+
+/// Where a part sits in its device, from the path: `&MI_01&Col02` comes after `&MI_00`.
+fn part_order(path: &str) -> u32 {
+    let up = path.to_uppercase();
+    let number = |tag: &str, radix: u32| -> u32 {
+        let Some(at) = up.find(tag) else { return 0 };
+        let digits: String = up[at + tag.len()..].chars().take(2).collect();
+        u32::from_str_radix(&digits, radix).unwrap_or(0)
+    };
+    number("&MI_", 16) << 8 | number("&COL", 16)
+}
+
+/// The laptop's own keyboard as Windows lists it.
+fn is_acpi_keyboard(i: &Interface) -> bool {
+    i.kind == Kind::Keyboard && i.path.to_uppercase().contains("ACPI#")
+}
+
+/// A second "keyboard" inside a laptop: the ITE chip (USB vendor 048D) behind its keyboard lights and Fn keys.
+fn is_laptop_extra(i: &Interface) -> bool {
+    i.path.to_uppercase().contains("VID_048D")
+}
+
 /// One device per physical keyboard or mouse: software devices are dropped and the interfaces of one device share its
-/// id and name (input from any of them is that device's input). A device with any keyboard interface is a keyboard.
+/// id and name (input from any of them is that device's input). [`kind_of`] says what a device with both parts is. The
+/// laptop's own keyboard and the chip for its Fn keys are one keyboard.
 pub fn group(interfaces: Vec<Interface>) -> Vec<RawDevice> {
     let real: Vec<Interface> = interfaces.into_iter().filter(|i| !is_virtual(i)).collect();
+    let built_in = real.iter().find(|i| is_acpi_keyboard(i)).map(group_key);
+    let key_of = |i: &Interface| {
+        let own = group_key(i);
+        match &built_in {
+            Some(b) if is_laptop_extra(i) && real.iter().all(|o| o.kind == Kind::Keyboard || group_key(o) != own) => b.clone(),
+            _ => own,
+        }
+    };
     let mut keys: Vec<String> = Vec::new();
     for i in &real {
-        let k = group_key(i);
+        let k = key_of(i);
         if !keys.contains(&k) {
             keys.push(k);
         }
     }
     let mut out = Vec::new();
     for key in keys {
-        let members: Vec<&Interface> = real.iter().filter(|i| group_key(i) == key).collect();
-        let kind = if members.iter().any(|i| i.kind == Kind::Keyboard) { Kind::Keyboard } else { Kind::Mouse };
-        let first = members.iter().find(|i| i.kind == kind).copied().unwrap_or(members[0]);
-        let name = members.iter().find_map(|i| i.name.clone()).unwrap_or_else(|| path_name(kind, &first.path));
+        let mut members: Vec<&Interface> = real.iter().filter(|i| key_of(i) == key).collect();
+        let kind = kind_of(members.iter().map(|i| (i.kind, part_order(&i.path), i.name.as_deref())));
+        // The part that makes it a keyboard or a mouse comes first: its handle and name stand for the device.
+        members.sort_by_key(|i| (i.kind != kind, !is_acpi_keyboard(i)));
+        let name = if is_acpi_keyboard(members[0]) { members[0].name.clone() } else { members.iter().find_map(|i| i.name.clone()) }
+            .unwrap_or_else(|| path_name(kind, &members[0].path));
         let id = device_id(kind, &key);
         for m in members {
             out.push(RawDevice { id: id.clone(), kind, name: name.clone(), path: m.path.clone(), handle: m.handle });
@@ -256,9 +312,34 @@ struct Seat {
     devices: Vec<String>,
     /// Processes of the copy this feed belongs to (host control finds the copy under the pointer by them).
     pids: Vec<u32>,
+    /// Keys the seat's own devices hold down in the copy (device, virtual key, make code, extended-key flags).
+    held: Vec<(String, u16, u16, u16)>,
 }
 
 impl Seat {
+    /// A key of one of the seat's own devices, into its copy.
+    fn key(&mut self, device: &str, idx: u8, vk: u16, scan: u16, flags: u16) {
+        let key = (device.to_string(), vk, scan, flags & !key_flags::BREAK);
+        if flags & key_flags::BREAK != 0 {
+            self.held.retain(|h| *h != key);
+        } else if !self.held.contains(&key) {
+            self.held.push(key);
+        }
+        self.feed.push_key(idx, vk, scan, flags);
+    }
+
+    /// Lets go of what devices that are no longer the seat's still hold down: their key releases will not come here,
+    /// and a Shift left down would turn every Tab into Shift+Tab.
+    fn let_go(&mut self, stays: impl Fn(&str) -> bool) {
+        for (device, vk, scan, flags) in std::mem::take(&mut self.held) {
+            if stays(&device) {
+                self.held.push((device, vk, scan, flags));
+            } else {
+                self.feed.push_key(0, vk, scan, flags | key_flags::BREAK);
+            }
+        }
+    }
+
     fn runs(&self, pid: u32) -> bool {
         pid != 0 && (self.pids.contains(&pid) || self.feed.hook_pid() == pid)
     }
@@ -312,8 +393,8 @@ struct Registry {
     only_front: bool,
     /// Finds what is in front (the platform's when None; tests put their own).
     foreground: Option<fn() -> Foreground>,
-    /// Seats holding a Shift key, for Shift+Tab (Steam's overlay, see [`overlay_key`]).
-    overlay_shift: HashSet<u64>,
+    /// The Shift, Ctrl, Alt and Windows keys each seat holds, for Shift+Tab (Steam's overlay, see [`overlay_key`]).
+    overlay_mods: HashSet<(u64, u16)>,
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new(Registry::default()));
@@ -351,7 +432,10 @@ impl Registry {
         };
         let idx = seat.devices.iter().position(|d| d == device).unwrap_or(0) as u8;
         match input {
-            Input::Key { vk, scan, flags } if flags & key_flags::BREAK != 0 => seat.feed.push_key(idx, vk, scan, flags),
+            Input::Key { vk, scan, flags } if flags & key_flags::BREAK != 0 => {
+                self.overlay_mods.remove(&(seat.id, vk));
+                seat.key(device, idx, vk, scan, flags)
+            }
             Input::Mouse { flags, .. } => {
                 let up = BUTTON_DOWNS.iter().filter(|d| flags & (*d << 1) != 0).fold(0, |up, d| up | d << 1);
                 if up != 0 {
@@ -376,8 +460,8 @@ impl Registry {
                 match input {
                     Input::Key { vk, scan, flags } => {
                         let copy = seat.pids.first().copied().unwrap_or_else(|| seat.feed.hook_pid());
-                        overlay_key(&mut self.overlay_shift, seat.id, copy, vk, flags);
-                        seat.feed.push_key(idx as u8, vk, scan, flags)
+                        overlay_key(&mut self.overlay_mods, seat.id, copy, vk, flags);
+                        seat.key(device, idx as u8, vk, scan, flags)
                     }
                     Input::Mouse { dx, dy, flags, wheel } => {
                         if dx != 0 || dy != 0 || flags != 0 {
@@ -478,7 +562,7 @@ impl Registry {
             Input::Key { vk, scan, flags } => {
                 // Shift+Tab from the host opens Steam's overlay in the copy it controls, as from the player's own keys.
                 let copy = seat.pids.first().copied().unwrap_or_else(|| seat.feed.hook_pid());
-                overlay_key(&mut self.overlay_shift, seat.id, copy, vk, flags);
+                overlay_key(&mut self.overlay_mods, seat.id, copy, vk, flags);
                 seat.feed.push_key(idx, vk, scan, flags)
             }
             Input::Mouse { dx, dy, flags, wheel } => {
@@ -565,7 +649,15 @@ impl Registry {
         let id = self.id_of_handle(handle)?;
         self.devices.retain(|d| d.handle != handle);
         self.update_handles();
-        (!self.devices.iter().any(|d| d.id == id)).then_some(RawKbmEvent::Removed(id))
+        let gone = !self.devices.iter().any(|d| d.id == id);
+        if gone {
+            // Unplugged or asleep with a key down.
+            for s in self.seats.iter_mut().filter(|s| s.devices.contains(&id)) {
+                s.let_go(|d| d != id);
+                self.overlay_mods.retain(|m| m.0 != s.id);
+            }
+        }
+        gone.then_some(RawKbmEvent::Removed(id))
     }
 
     /// The seat feeds carry the device handles (`hDevice` of the WM_INPUT the game sees).
@@ -800,24 +892,40 @@ pub fn overlay_copy() -> Option<u32> {
     Some(OVERLAY_COPY.load(std::sync::atomic::Ordering::Relaxed)).filter(|p| *p != 0)
 }
 
+/// Notices that a player closed Steam's overlay without its keys (its close button, say), so their copy no longer
+/// stays in front. The session calls it as it runs.
+pub fn check_overlay_closed() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let open = OVERLAY_COPY.load(Relaxed);
+    let mut reg = registry();
+    for seat in reg.seats.iter_mut() {
+        // Also taken while none is open: what is left from before must not close the next one.
+        if seat.feed.take_overlay_closed() && open != 0 && seat.runs(open) {
+            let _ = OVERLAY_COPY.compare_exchange(open, 0, Relaxed, Relaxed);
+        }
+    }
+}
+
 /// Shift+Tab on a player's own keyboard opens Steam's overlay in their copy (the hook asks Steam for it) and brings that
 /// copy in front, the only place the overlay takes keys and clicks from. Shift+Tab again or Esc closes it, and the
-/// focus goes back to the desktop once the overlay has had the key. Shift alone (sprinting, say) does nothing.
-fn overlay_key(shift: &mut HashSet<u64>, seat: u64, copy: u32, vk: u16, flags: u16) {
+/// focus goes back to the desktop once the overlay has had the key. Shift alone (sprinting, say) does nothing, nor does
+/// Shift+Tab with Ctrl, Alt or the Windows key (Alt+Shift+Tab switches windows). The hook has the same rule.
+fn overlay_key(mods: &mut HashSet<(u64, u16)>, seat: u64, copy: u32, vk: u16, flags: u16) {
     use std::sync::atomic::Ordering::Relaxed;
     if !STEAM_OVERLAY.load(Relaxed) || copy == 0 {
         return;
     }
     let up = flags & key_flags::BREAK != 0;
     match vk {
-        0x10 | 0xA0 | 0xA1 => {
+        // Shift, Ctrl and Alt (either side), the Windows keys.
+        0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C => {
             if up {
-                shift.remove(&seat);
+                mods.remove(&(seat, vk));
             } else {
-                shift.insert(seat);
+                mods.insert((seat, vk));
             }
         }
-        0x09 if !up && shift.contains(&seat) => {
+        0x09 if !up && shift_only(mods, seat) => {
             if OVERLAY_COPY.swap(copy, Relaxed) == copy {
                 OVERLAY_COPY.store(0, Relaxed);
                 give_back_focus();
@@ -828,6 +936,12 @@ fn overlay_key(shift: &mut HashSet<u64>, seat: u64, copy: u32, vk: u16, flags: u
         0x1B if !up && OVERLAY_COPY.compare_exchange(copy, 0, Relaxed, Relaxed).is_ok() => give_back_focus(),
         _ => {}
     }
+}
+
+/// Whether the seat holds Shift and no other such key.
+fn shift_only(mods: &HashSet<(u64, u16)>, seat: u64) -> bool {
+    let mut held = mods.iter().filter(|m| m.0 == seat).map(|m| m.1).peekable();
+    held.peek().is_some() && held.all(|vk| matches!(vk, 0x10 | 0xA0 | 0xA1))
 }
 
 /// The desktop takes the focus again, a moment after the overlay got the closing key.
@@ -947,7 +1061,7 @@ pub fn attach_shared(name: &str, devices: &[String], share_with: Option<&str>) -
     let mut reg = registry();
     reg.next_seat_id += 1;
     let id = reg.next_seat_id;
-    reg.seats.push(Seat { id, name: name.to_string(), feed, devices: ids, pids: Vec::new() });
+    reg.seats.push(Seat { id, name: name.to_string(), feed, devices: ids, pids: Vec::new(), held: Vec::new() });
     reg.update_handles();
     Ok(KbmGuard { id, name: name.to_string() })
 }
@@ -961,7 +1075,8 @@ fn feed_seat(name: &str) -> Option<usize> {
 /// `seats` now gives it (index = seat). A seat whose copy started without a feed of its own cannot get one now; the
 /// names of those seats come back, for the log.
 pub fn reassign(seats: &[Vec<String>]) -> Vec<usize> {
-    let mut reg = registry();
+    let mut guard = registry();
+    let reg = &mut *guard;
     let mut fed = HashSet::new();
     for s in reg.seats.iter_mut() {
         // A pad's own feed carries only what its profile makes.
@@ -970,7 +1085,12 @@ pub fn reassign(seats: &[Vec<String>]) -> Vec<usize> {
         }
         let Some(seat) = feed_seat(&s.name) else { continue };
         fed.insert(seat);
-        s.devices = seats.get(seat).map(|d| feed_devices(d).into_iter().map(str::to_string).collect()).unwrap_or_default();
+        let now: Vec<String> = seats.get(seat).map(|d| feed_devices(d).into_iter().map(str::to_string).collect()).unwrap_or_default();
+        if s.devices != now {
+            s.let_go(|d| now.iter().any(|n| n == d));
+            reg.overlay_mods.retain(|m| m.0 != s.id);
+            s.devices = now;
+        }
     }
     reg.update_handles();
     let fed_any = !fed.is_empty();
@@ -991,7 +1111,7 @@ pub fn attach_pad(name: &str, share_with: Option<&str>) -> Result<KbmGuard, Stri
     let mut reg = registry();
     reg.next_seat_id += 1;
     let id = reg.next_seat_id;
-    reg.seats.push(Seat { id, name: name.to_string(), feed, devices: vec![PAD_KBM_DEVICE.to_string()], pids: Vec::new() });
+    reg.seats.push(Seat { id, name: name.to_string(), feed, devices: vec![PAD_KBM_DEVICE.to_string()], pids: Vec::new(), held: Vec::new() });
     reg.update_handles();
     Ok(KbmGuard { id, name: name.to_string() })
 }
@@ -1510,7 +1630,7 @@ pub fn test_attach(name: &str, devices: &[String]) -> Result<KbmGuard, String> {
     let mut reg = registry();
     reg.next_seat_id += 1;
     let id = reg.next_seat_id;
-    reg.seats.push(Seat { id, name: name.to_string(), feed, devices: ids, pids: Vec::new() });
+    reg.seats.push(Seat { id, name: name.to_string(), feed, devices: ids, pids: Vec::new(), held: Vec::new() });
     reg.update_handles();
     Ok(KbmGuard { id, name: name.to_string() })
 }
@@ -1523,7 +1643,7 @@ mod overlay_tests {
     fn shift_tab_opens_steams_overlay_and_shift_alone_does_nothing() {
         let _l = test_lock();
         let mut shift = HashSet::new();
-        let key = |shift: &mut HashSet<u64>, vk: u16, up: bool| overlay_key(shift, 1, 42, vk, if up { key_flags::BREAK } else { 0 });
+        let key = |shift: &mut HashSet<(u64, u16)>, vk: u16, up: bool| overlay_key(shift, 1, 42, vk, if up { key_flags::BREAK } else { 0 });
         set_steam_overlay(true, |_| {}, || {});
         key(&mut shift, 0xA0, false);
         key(&mut shift, 0xA0, true);
@@ -1538,6 +1658,10 @@ mod overlay_tests {
         assert_eq!(overlay_copy(), Some(42));
         key(&mut shift, 0x1B, false);
         assert_eq!(overlay_copy(), None, "Esc closes it too");
+        key(&mut shift, 0x12, false);
+        key(&mut shift, 0x09, false);
+        assert_eq!(overlay_copy(), None, "Alt+Shift+Tab switches windows");
+        key(&mut shift, 0x12, true);
         set_steam_overlay(false, |_| {}, || {});
         key(&mut shift, 0x09, false);
         assert_eq!(overlay_copy(), None, "a game without Steam's overlay keeps Shift+Tab");
@@ -1592,6 +1716,25 @@ mod tests {
         ]);
         assert_eq!(devs.len(), 2);
         assert_ne!(devs[0].id, devs[1].id, "keyboard and touchpad are two devices although both are in the computer container");
+    }
+
+    #[test]
+    fn a_gaming_mouse_with_macro_keys_is_a_mouse_and_a_laptop_has_one_keyboard() {
+        let comp = "{00000000-0000-0000-ffff-ffffffffffff}";
+        let (legion, plain) = ("{11111111-0000-0000-0000-00000000000a}", "{11111111-0000-0000-0000-00000000000b}");
+        let devs = group(vec![
+            iface(Kind::Keyboard, r"\\?\HID#VID_17EF&PID_1&MI_01&Col01#a#{884b96c3}", 1, "Lenovo Legion Wireless Gaming Mouse", legion, r"USB\VID_17EF&PID_1&MI_01\x"),
+            iface(Kind::Mouse, r"\\?\HID#VID_17EF&PID_1&MI_00#b#{378de44c}", 2, "Lenovo Legion Wireless Gaming Mouse", legion, r"USB\VID_17EF&PID_1&MI_00\x"),
+            iface(Kind::Keyboard, r"\\?\HID#VID_2&PID_2&MI_01#a#{884b96c3}", 3, "2.4G Receiver", plain, r"USB\VID_2&PID_2&MI_01\x"),
+            iface(Kind::Mouse, r"\\?\HID#VID_2&PID_2&MI_00#b#{378de44c}", 4, "2.4G Receiver", plain, r"USB\VID_2&PID_2&MI_00\x"),
+            iface(Kind::Keyboard, r"\\?\HID#VID_048D&PID_C1&Col05#c#{884b96c3}", 5, "ITE Tech. Inc. ITE Device(8910)", comp, r"USB\VID_048D&PID_C1\x"),
+            iface(Kind::Keyboard, r"\\?\ACPI#LEN0071#4&1#{884b96c3}", 6, "", comp, r"ACPI\PNP0A08\0"),
+        ]);
+        let by = |h: u64| devs.iter().find(|d| d.handle == h).unwrap();
+        assert!(by(1).kind == Kind::Mouse && by(1).id == by(2).id && by(2).id.starts_with("mouse:"), "{devs:?}");
+        assert!(by(3).kind == Kind::Mouse && by(3).id == by(4).id, "no name to go by: its first part is a mouse");
+        assert!(by(5).id == by(6).id && by(6).name == "Built-in keyboard", "{devs:?}");
+        assert_eq!(by(6).id, device_id(Kind::Keyboard, r"acpi\pnp0a08\0"), "the laptop's keyboard keeps its id");
     }
 
     #[test]

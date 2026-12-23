@@ -100,7 +100,8 @@ fn scan(include_virtual: bool) -> (Vec<Found>, usize) {
     (found, denied)
 }
 
-/// One device per physical keyboard or mouse: a group with any keyboard node is a keyboard, named after it.
+/// One device per physical keyboard or mouse, named after the part that makes it one (`rawkbm::kind_of`: a gaming mouse
+/// has a keyboard part for its macro keys).
 fn devices_of(found: &[Found]) -> Vec<RawDevice> {
     let mut groups: BTreeMap<&str, Vec<&Found>> = BTreeMap::new();
     for f in found {
@@ -108,7 +109,12 @@ fn devices_of(found: &[Found]) -> Vec<RawDevice> {
     }
     let mut out = Vec::new();
     for (group, members) in groups {
-        let kind = if members.iter().any(|m| m.kind == Kind::Keyboard) { Kind::Keyboard } else { Kind::Mouse };
+        // The kernel numbers a device's nodes in the order of its parts.
+        let kind = super::kind_of(members.iter().map(|m| {
+            // The kernel adds what each part is to its name, which says nothing about the whole device.
+            let name = m.name.strip_suffix(" Keyboard").or_else(|| m.name.strip_suffix(" Mouse")).unwrap_or(&m.name);
+            (m.kind, m.handle as u32, Some(name))
+        }));
         let name = members.iter().find(|m| m.kind == kind).map(|m| m.name.clone()).unwrap_or_default();
         let id = device_id(kind, group);
         for m in members {
