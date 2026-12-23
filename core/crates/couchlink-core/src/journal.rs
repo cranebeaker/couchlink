@@ -196,6 +196,17 @@ impl Journal {
         reg::write(&sub, name, &RegRaw::from_value(value))
     }
 
+    /// Remembers the values under the HKCU key `sub` (without `HKCU\\`) whose names start with `prefix`, for the undo:
+    /// a game that saves its own settings there during the session leaves the player's as they were.
+    pub fn keep_registry(&mut self, sub: &str, prefix: &str) -> Result<(), String> {
+        for name in reg::names(sub)?.into_iter().filter(|n| n.starts_with(prefix)) {
+            let Some(old) = reg::read(sub, &name)? else { continue };
+            self.record(Change::Registry { key: sub.to_string(), name, old: Some(old), key_created: false })
+                .map_err(|e| format!("cannot write the journal: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// The place the original of `path` is kept while it is swapped; none when there is no file to keep.
     fn backup_for(path: &Path) -> Result<Option<PathBuf>, String> {
         if !path.exists() {
@@ -369,6 +380,26 @@ mod reg {
         Ok(open(sub, KEY_READ)?.is_some())
     }
 
+    /// The names of a key's values (none when the key is missing).
+    pub fn names(sub: &str) -> Result<Vec<String>, String> {
+        let Some(key) = open(sub, KEY_READ)? else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        // A value's name has at most 16383 characters.
+        let mut buf = vec![0u16; 16384];
+        for i in 0.. {
+            let mut len = buf.len() as u32;
+            // SAFETY: `buf` holds `len` characters; the type and data are not asked for.
+            let r = unsafe {
+                RegEnumValueW(key.0, i, buf.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+            };
+            if r != ERROR_SUCCESS {
+                break;
+            }
+            out.push(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+        Ok(out)
+    }
+
     pub fn read(sub: &str, name: &str) -> Result<Option<RegRaw>, String> {
         let Some(key) = open(sub, KEY_READ)? else { return Ok(None) };
         let n = wide(name);
@@ -439,6 +470,9 @@ mod reg {
     const NO: &str = "registry edits are only supported on Windows";
 
     pub fn key_exists(_: &str) -> Result<bool, String> {
+        Err(NO.to_string())
+    }
+    pub fn names(_: &str) -> Result<Vec<String>, String> {
         Err(NO.to_string())
     }
     pub fn read(_: &str, _: &str) -> Result<Option<RegRaw>, String> {

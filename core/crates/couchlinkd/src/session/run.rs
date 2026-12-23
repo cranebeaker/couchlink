@@ -318,6 +318,15 @@ impl Run {
             Some(idx) => self.vars(idx).map_err(|e| self.seat_failed(idx, Step::Launch, e))?,
             None => self.shared_vars()?,
         };
+        // A Unity game saves the size of its window, which here is only the player's part of the screen: the player's
+        // own choice comes back after the session.
+        if cfg!(windows) && seat.is_none() && recipe.source == "try" {
+            if let Some(key) = super::recipes::unity_screen_key(&self.plan.game_dir, &recipe.launch.exe) {
+                if let Err(e) = self.journal.keep_registry(&key, super::recipes::UNITY_SCREEN) {
+                    crate::logfile::write("warn", &format!("the game's own window size is not kept: {e}"));
+                }
+            }
+        }
         for (i, edit) in recipe.registry.iter().enumerate() {
             let wanted = match seat {
                 Some(idx) => edit.per_seat && edit.seats.matches(self.seats[idx].plan.seat),
@@ -692,7 +701,7 @@ impl Run {
             }
         }
         // A recipe whose window belongs to another exe, or a loader that starts the game, runs through a launcher.
-        spec.hook_children = recipe.window.exe.is_some() || prep.follow.is_some();
+        spec.hook_children = recipe.launch.children || recipe.window.exe.is_some() || prep.follow.is_some();
         spec.run_as = prep.run_as.clone();
         if let Some((exe, args, cwd)) = &prep.launch {
             spec.exe = exe.clone();
@@ -735,7 +744,7 @@ impl Run {
                 let root = self.seats[idx].window_pid.unwrap_or(pid);
                 let rect = self.seats[idx].plan.rect;
                 // A copy that shows an error box instead of the game has not started, however alive its process is.
-                if let Some(text) = super::window::error_dialog(root) {
+                if let Some(text) = super::window::error_dialog(root).map(|t| super::recipes::explain_error(&t)) {
                     return Err(self.seat_failed(idx, Step::Place, format!("the game did not start, it shows an error: {text}")));
                 }
                 let waiting = Instant::now() < deadline
@@ -866,7 +875,7 @@ impl Run {
                     continue;
                 }
                 let Some(pid) = s.window_pid.or_else(|| s.child.as_ref().map(|c| c.pid())) else { continue };
-                if let Some(text) = super::window::error_dialog(pid) {
+                if let Some(text) = super::window::error_dialog(pid).map(|t| super::recipes::explain_error(&t)) {
                     self.seats[idx].error_noted = true;
                     crate::logfile::write("warn", &format!("player {}'s game shows an error: {text}", self.seats[idx].plan.seat + 1));
                     self.set_step(idx, Step::Running, Some(format!("the game shows an error: {text}")));

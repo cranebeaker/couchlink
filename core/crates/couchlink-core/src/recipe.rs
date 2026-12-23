@@ -78,6 +78,10 @@ pub struct Launch {
     /// the players who join it, for example.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seat_args: Vec<SeatArgs>,
+    /// The program may start the game as another process: the players' input reaches the programs it starts too, and
+    /// the seat's window is whichever of them has the biggest one. With `window.exe` this is always so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub children: bool,
 }
 
 /// `launch.seat_args`: these seats start with these arguments.

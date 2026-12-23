@@ -15,8 +15,14 @@ What changed in each Couchlink release. Downloads and older notes are on the
 - **Steam's overlay opening by itself.** After a player closed it with the mouse, their copy kept listening to everyone's
   real keyboard. A Shift key could also stay held when its keyboard was moved to another player or unplugged, which made
   the next Tab open the overlay. Alt+Shift+Tab no longer opens it either.
-- **Grand Theft Auto V** says why it cannot be played this way before anything starts, instead of ERR_NO_LAUNCHER: it
-  only starts from Rockstar's own launcher.
+- **Clicks landing beside the cursor in Unity games** (Valheim and others under "Try it"). They started full screen and
+  went on measuring the mouse against the whole screen when Couchlink gave them a part of it. They now start in a
+  window of the player's size, and the window size you play with on your own comes back afterwards. Reported by Pax.
+- **Paradox games with a program picked by hand** (Crusader Kings and others) shared one settings folder between the
+  players, so the copies overwrote each other's settings. Each player has their own again.
+- **ERR_NO_LAUNCHER in Grand Theft Auto V** is now recognised as an error and explained: the game only starts through
+  Rockstar's own launcher. With Paragon's program in the game's folder, "Try it" starts that for each player instead,
+  with a login and game settings of their own.
 
 ## 0.1.33
 

@@ -156,6 +156,9 @@ Waits may use variables. `at` is `start` (default, before any copy), `first_copy
 **launch.seat_args**: arguments for some seats instead of `launch.args`, for a host and the players who join it:
 `"seat_args": [{"seats": "0", "args": "-host"}]` (the first entry whose `seats` holds the seat wins; `seats` as above).
 
+**launch.children**: `true` for a program that may start the game as another process. The players' input reaches the
+programs it starts too, and the seat's window is the biggest one among them. A recipe with `window.exe` does this anyway.
+
 **window.fps_limit**: frames per second the copies are held to when the player set no limit in Screens (10 to 360):
 `"window": {"fps_limit": 30}`. Linux: gamescope's `--framerate-limit`; both systems: `DXVK_FRAME_RATE` and
 `VKD3D_FRAME_RATE` for games that draw through DXVK or VKD3D (the recipe's own `launch.env` wins).

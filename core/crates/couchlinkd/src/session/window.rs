@@ -219,7 +219,8 @@ pub fn error_dialog(root_pid: u32) -> Option<String> {
 #[cfg(any(windows, test))]
 fn is_error_title(title: &str) -> bool {
     let t = title.to_lowercase();
-    ["error", "ошибка", "erro", "fehler", "erreur"].iter().any(|w| t.contains(w))
+    // Rockstar's boxes are titled with a code (ERR_NO_LAUNCHER).
+    t.starts_with("err_") || ["error", "ошибка", "erro", "fehler", "erreur"].iter().any(|w| t.contains(w))
 }
 
 /// True when a visible window on this PC has `text` in its title (any case).

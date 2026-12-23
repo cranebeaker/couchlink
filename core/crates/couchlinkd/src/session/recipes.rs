@@ -320,13 +320,81 @@ pub fn plain_recipe(r: &Recipe, game_dir: &Path) -> Option<Recipe> {
     try_recipe_with(&r.id, &r.game, &exe, r.matching.steam_app_id)
 }
 
-/// Why a game's program cannot be started by itself, for the ones known to refuse (said before anything is copied).
-pub fn cannot_start(exe: &str) -> Option<&'static str> {
-    let file = exe.rsplit(['/', '\\']).next().unwrap_or(exe).to_lowercase();
-    ["gta5.exe", "gta5_enhanced.exe"].contains(&file.as_str()).then_some(
-        "Grand Theft Auto V only starts from the Rockstar Games Launcher and refuses to start by itself, so Couchlink cannot run a copy of it for each player",
-    )
+/// What an error box of a game means for the player, after its own words: for errors that say little by themselves.
+pub fn explain_error(text: &str) -> String {
+    if text.contains("ERR_NO_LAUNCHER") {
+        return format!(
+            "{text} (Grand Theft Auto V only starts through the Rockstar Games Launcher, which Couchlink cannot start a copy through for each player. \
+             With custom servers that have a program of their own, put that program in the game's folder and pick it for this game.)"
+        );
+    }
+    text.to_string()
 }
+
+/// Grand Theft Auto V refuses to start by itself, so a "Try it" copy goes through Paragon (custom servers with a
+/// launcher and accounts of their own) when the player has its program in the game's folder. Each player keeps their
+/// own Paragon login and game settings, which hold the window's size.
+pub fn gta_through_paragon(game_dir: &Path, r: &mut Recipe) {
+    let file = |e: &str| e.rsplit('/').next().unwrap_or(e).to_lowercase();
+    let paragon = |name: &str| name.starts_with("paragon") && name.ends_with(".exe");
+    if r.source != "try" || !["GTA5.exe", "GTA5_Enhanced.exe"].iter().any(|g| game_dir.join(g).is_file()) {
+        return;
+    }
+    if ["gta5.exe", "gta5_enhanced.exe", "playgtav.exe"].contains(&file(&r.launch.exe).as_str()) {
+        let mut own: Vec<String> = std::fs::read_dir(game_dir)
+            .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| paragon(&n.to_lowercase())).collect())
+            .unwrap_or_default();
+        own.sort();
+        let Some(exe) = own.into_iter().next() else { return };
+        r.launch.exe = exe;
+    }
+    if !paragon(&file(&r.launch.exe)) {
+        return;
+    }
+    r.launch.children = true;
+    let mut saves: Vec<String> = ["$DOCUMENTS/Rockstar Games/GTA V", "$DOCUMENTS/Rockstar Games/GTAV Enhanced"].map(String::from).to_vec();
+    for var in ["APPDATA", "LOCALAPPDATA"] {
+        // Its folder by the plain name, and any it already made under a longer one.
+        let mut names = vec!["Paragon".to_string()];
+        let there = std::env::var_os(var).and_then(|d| std::fs::read_dir(d).ok());
+        names.extend(there.into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| {
+            let low = n.to_lowercase();
+            low.starts_with("paragon") && low != "paragon" && !n.contains('$')
+        }));
+        saves.extend(names.into_iter().map(|n| format!("${var}/{n}")));
+    }
+    saves.retain(|s| !r.files.saves.contains(s));
+    r.files.saves.extend(saves);
+}
+
+/// The data folder of a Unity game's program (`valheim_Data` for `valheim.exe`), none for other games.
+fn unity_data(game_dir: &Path, exe: &str) -> Option<PathBuf> {
+    let program = game_dir.join(exe);
+    let data = program.with_file_name(format!("{}_Data", program.file_stem()?.to_string_lossy()));
+    ["globalgamemanagers", "data.unity3d", "mainData"].iter().any(|f| data.join(f).is_file()).then_some(data)
+}
+
+/// A "Try it" Unity game starts in a window of its player's size. Left to itself it starts full screen, and goes on
+/// measuring the mouse against the whole screen when Couchlink gives it a part of it: clicks land beside the cursor.
+/// Windows only; on Linux each copy has a screen of its own.
+pub fn unity_in_a_window(game_dir: &Path, r: &mut Recipe) {
+    if cfg!(windows) && r.source == "try" && r.launch.args.is_empty() && unity_data(game_dir, &r.launch.exe).is_some() {
+        r.launch.args = "-screen-fullscreen 0 -popupwindow -screen-width $WIDTH -screen-height $HEIGHT".to_string();
+    }
+}
+
+/// Where a Unity game remembers its window size and full screen choice: under this key of `HKCU`, in the values whose
+/// names start with [`UNITY_SCREEN`]. The two lines of `app.info` are the maker and the game.
+pub fn unity_screen_key(game_dir: &Path, exe: &str) -> Option<String> {
+    let info = std::fs::read_to_string(unity_data(game_dir, exe)?.join("app.info")).ok()?;
+    let mut lines = info.lines().map(|l| l.trim_start_matches('\u{feff}').trim());
+    let (maker, game) = (lines.next()?, lines.next()?);
+    let plain = |s: &str| !s.is_empty() && !s.contains('\\');
+    (plain(maker) && plain(game)).then(|| format!("Software\\{maker}\\{game}"))
+}
+
+/// See [`unity_screen_key`].
+pub const UNITY_SCREEN: &str = "Screenmanager ";
 
 /// The programs the player picked for "Try it" games (`<state>/programs.json`: recipe id to program, relative to the
 /// game folder).
@@ -718,6 +786,24 @@ mod tests {
         assert_eq!(steam_program(&ck, "Crusader Kings III", Some("dowser.exe")).as_deref(), Some("binaries/ck3.exe"), "the game, not Paradox's launcher");
         assert_eq!(paradox_data(&ck, "Crusader Kings III").as_deref(), Some("$DOCUMENTS/Paradox Interactive/Crusader Kings III"));
         assert_eq!(paradox_data(&g, "Dying Light"), None);
+        let v = temp("unity");
+        std::fs::create_dir_all(v.join("valheim_Data")).unwrap();
+        std::fs::write(v.join("valheim_Data/globalgamemanagers"), b"x").unwrap();
+        std::fs::write(v.join("valheim_Data/app.info"), "IronGate\nValheim\n").unwrap();
+        assert_eq!(unity_screen_key(&v, "valheim.exe").as_deref(), Some("Software\\IronGate\\Valheim"));
+        assert_eq!(unity_screen_key(&ck, "binaries/ck3.exe"), None, "not a Unity game");
+        let mut r = try_recipe(892970, "Valheim", "valheim.exe").unwrap();
+        unity_in_a_window(&v, &mut r);
+        assert_eq!(r.launch.args.contains("-screen-width $WIDTH"), cfg!(windows));
+        let gta = temp("gta");
+        std::fs::write(gta.join("GTA5_Enhanced.exe"), b"MZ").unwrap();
+        let mut r = try_recipe(3240220, "Grand Theft Auto V Enhanced", "GTA5_Enhanced.exe").unwrap();
+        gta_through_paragon(&gta, &mut r);
+        assert_eq!((r.launch.exe.as_str(), r.launch.children), ("GTA5_Enhanced.exe", false), "nothing to go through");
+        std::fs::write(gta.join("Paragon Enhanced.exe"), b"MZ").unwrap();
+        gta_through_paragon(&gta, &mut r);
+        assert_eq!((r.launch.exe.as_str(), r.launch.children), ("Paragon Enhanced.exe", true));
+        assert!(r.files.saves.iter().any(|s| s == "$APPDATA/Paragon"));
         std::fs::remove_dir_all(&ck).unwrap();
         assert_eq!(steam_program(&g, "Dying Light", Some("gone.exe")).as_deref(), Some("DyingLightGame.exe"), "a missing Steam exe falls back");
         assert_eq!(program_in(&g, "DevTools.exe").as_deref(), Some("DevTools.exe"));

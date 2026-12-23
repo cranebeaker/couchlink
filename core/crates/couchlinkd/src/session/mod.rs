@@ -154,7 +154,9 @@ impl Config {
         // The program the player picked for a game wins over the one Couchlink found.
         let picked = recipes::picked_programs(&self.state_dir);
         for r in more.iter_mut() {
-            if let Some(n) = picked.get(&r.id).and_then(|exe| recipes::try_recipe_with(&r.id, &r.game, exe, r.matching.steam_app_id)) {
+            if let Some(mut n) = picked.get(&r.id).and_then(|exe| recipes::try_recipe_with(&r.id, &r.game, exe, r.matching.steam_app_id)) {
+                // Another program, but the same game: its settings and saves still go to a folder per player.
+                n.files.saves = std::mem::take(&mut r.files.saves);
                 *r = n;
             }
         }
@@ -318,15 +320,11 @@ impl Config {
         if plain {
             let mut recipe = recipes::plain_recipe(&recipe, &game_dir).ok_or_else(|| format!("no program to start was found in the folder of {} ({})", recipe.game, game_dir.display()))?;
             recipes::apply_steam_choice(&self.state_dir, &mut recipe, &game_dir);
-            if let Some(why) = recipes::cannot_start(&recipe.launch.exe) {
-                return Err(why.to_string());
-            }
+            recipes::unity_in_a_window(&game_dir, &mut recipe);
+            recipes::gta_through_paragon(&game_dir, &mut recipe);
             let seats = plan_seats(state, &recipe, dev)?;
             let fps_limit = (state.fps_limit > 0).then_some(state.fps_limit);
             return Ok(Plan { recipe, game_dir, seats, state_dir: self.state_dir.clone(), options: BTreeMap::new(), fps_limit });
-        }
-        if let Some(why) = recipes::cannot_start(&recipe.launch.exe).filter(|_| recipe.source == "try") {
-            return Err(why.to_string());
         }
         // The helpers the recipe looks for come first: their step is the one the player is most likely missing.
         let mut recipe = recipe;
@@ -353,6 +351,8 @@ impl Config {
             recipe.input = couchlink_core::recipe::Input { xinput: false, dinput: false, rawinput: false };
         }
         recipes::apply_steam_choice(&self.state_dir, &mut recipe, &game_dir);
+        recipes::unity_in_a_window(&game_dir, &mut recipe);
+        recipes::gta_through_paragon(&game_dir, &mut recipe);
         let seats = plan_seats(state, &recipe, dev)?;
         if matches!(recipe.steam, couchlink_core::recipe::SteamMode::Goldberg | couchlink_core::recipe::SteamMode::Accounts) && self.deps.prepare.is_none() {
             return Err(format!("{} needs Steam mode {:?}, which this build of Couchlink cannot set up yet", recipe.game, recipe.steam));
