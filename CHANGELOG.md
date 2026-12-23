@@ -3,12 +3,14 @@
 What changed in each Couchlink release. Downloads and older notes are on the
 [releases page](https://github.com/cranebeaker/couchlink/releases).
 
-## Unreleased
+## 0.1.33
 
 ### Fixed
 
 - **A third mouse cursor over the games.** Every player's mouse also moves the PC's own pointer, which showed over the
   games next to the players' cursors. It is now hidden over a copy that has a cursor of its own. Reported by Pax.
+- **Games that look for another copy of themselves by window** now miss the other players' copies, which have their own
+  folders. The check that recognises those copies looked for a misspelt name.
 
 ## 0.1.32
 

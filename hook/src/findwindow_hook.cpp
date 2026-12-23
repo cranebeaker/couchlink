@@ -29,7 +29,7 @@ std::wstring ExeOf(DWORD pid) {
 }
 
 std::wstring BaseName(const std::wstring& path) {
-    size_t i = path.find_last_of(L"\/");
+    size_t i = path.find_last_of(L"\\/");
     return i == std::wstring::npos ? path : path.substr(i + 1);
 }
 
@@ -52,7 +52,7 @@ bool IsIgnoredPid(DWORD pid) {
 // True when the process runs under Couchlink too (its hook marks the process with an event).
 bool IsCouchlinkCopy(DWORD pid) {
     wchar_t name[96];
-    wsprintfW(name, L"Local\couchlink-hook-active-%lu", pid);
+    wsprintfW(name, L"Local\\couchlink-hook-active-%lu", pid);
     HANDLE h = OpenEventW(SYNCHRONIZE, FALSE, name);
     if (!h) return false;
     CloseHandle(h);
