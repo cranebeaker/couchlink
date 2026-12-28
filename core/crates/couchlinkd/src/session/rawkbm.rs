@@ -24,7 +24,8 @@
 //! Host control: keyboards and mice no seat owns (all of them while the control keys hold a takeover) control the
 //! game copy under the desktop pointer, so whoever sits at the PC can change a copy's settings. The target is picked
 //! from the window under the real pointer (its process) and kept while a key or button is down; mouse movement is
-//! sent so the copy's own cursor lands where the real pointer is.
+//! sent so the copy's own cursor lands where the real pointer is. A mouse no seat owns does nothing in the games while
+//! another player has a mouse: everyone's mouse moves the one desktop pointer, so it could be over anybody's copy.
 //!
 //! Only while a game is in front (Settings): with another application's window in front (alt-tab to Discord), the
 //! feeds pass nothing to the copies, so typing and clicking there changes nothing in a game. [`front_allows`] is the
@@ -256,7 +257,11 @@ pub fn group(interfaces: Vec<Interface>) -> Vec<RawDevice> {
         let kind = kind_of(members.iter().map(|i| (i.kind, part_order(&i.path), i.name.as_deref())));
         // The part that makes it a keyboard or a mouse comes first: its handle and name stand for the device.
         members.sort_by_key(|i| (i.kind != kind, !is_acpi_keyboard(i)));
-        let name = if is_acpi_keyboard(members[0]) { members[0].name.clone() } else { members.iter().find_map(|i| i.name.clone()) }
+        // A laptop's touchpad is only called "Microsoft HIDI2C Device" by Windows, next to a player's real mouse.
+        let touchpad = |i: &&Interface| i.kind == Kind::Mouse && i.name.as_deref().is_some_and(|n| n.to_uppercase().contains("HIDI2C"));
+        let name = if kind == Kind::Mouse && members.iter().any(touchpad) {
+            Some("Built-in touchpad".to_string())
+        } else if is_acpi_keyboard(members[0]) { members[0].name.clone() } else { members.iter().find_map(|i| i.name.clone()) }
             .unwrap_or_else(|| path_name(kind, &members[0].path));
         let id = device_id(kind, &key);
         for m in members {
@@ -362,8 +367,6 @@ struct HostRoute {
     target: Option<u64>,
     /// Keys (virtual key) and mouse buttons (`HOST_BUTTON | down flag`) held down through host control, per device.
     down: HashSet<(String, u16)>,
-    /// The target's cursor in its client area, as last sent.
-    sent: (i32, i32),
 }
 
 /// Marks a mouse button in `HostRoute::down` (key codes stay below 0x100).
@@ -497,7 +500,8 @@ impl Registry {
     /// Host control: sends the input to the copy under the pointer when it applies. True when it did.
     fn route_host(&mut self, device: &str, input: Input) -> bool {
         let owned = self.seats.iter().any(|s| s.devices.iter().any(|d| d == device));
-        if !(self.host_takeover || (self.host_spare && !owned)) {
+        let players_mouse = matches!(input, Input::Mouse { .. }) && self.a_player_has_a_mouse();
+        if !(self.host_takeover || (self.host_spare && !owned && !players_mouse)) {
             self.release_host(device, input);
             return false;
         }
@@ -516,13 +520,7 @@ impl Registry {
                     self.host.target = None;
                     return false;
                 };
-                if self.host.target != Some(seat.id) {
-                    // The copy's cursor starts where its hook last put it, or in the middle of the window.
-                    let (x, y, _) = seat.feed.cursor();
-                    let p = pointer.expect("found by the pointer");
-                    self.host.sent = if seat.feed.hook_pid() != 0 { (x, y) } else { (p.w / 2, p.h / 2) };
-                    self.host.target = Some(seat.id);
-                }
+                self.host.target = Some(seat.id);
                 seat.id
             }
         };
@@ -547,15 +545,6 @@ impl Registry {
                 }
             }
         }
-        let input = match (input, on_target) {
-            // The copy's cursor follows the real pointer, so it points where the player sees the pointer.
-            (Input::Mouse { flags, wheel, .. }, Some(p)) => {
-                let (dx, dy) = (p.x - self.host.sent.0, p.y - self.host.sent.1);
-                self.host.sent = (p.x, p.y);
-                Input::Mouse { dx, dy, flags, wheel }
-            }
-            (i, _) => i,
-        };
         let seat = self.seats.iter_mut().find(|s| s.id == target).expect("target seat checked above");
         let idx = seat.devices.iter().position(|d| d == device).unwrap_or(0) as u8;
         match input {
@@ -565,13 +554,29 @@ impl Registry {
                 overlay_key(&mut self.overlay_mods, seat.id, copy, vk, flags);
                 seat.feed.push_key(idx, vk, scan, flags)
             }
-            Input::Mouse { dx, dy, flags, wheel } => {
-                if dx != 0 || dy != 0 || flags != 0 {
-                    seat.feed.push_mouse(idx, dx, dy, flags, wheel)
-                }
-            }
+            Input::Mouse { dx, dy, flags, wheel } if dx != 0 || dy != 0 || flags != 0 => match on_target {
+                // The copy's cursor follows the real pointer, so it points where the player sees the pointer.
+                Some(p) => seat.feed.push_mouse_at(idx, (p.x, p.y), (p.w, p.h), (dx, dy), flags, wheel),
+                None => seat.feed.push_mouse(idx, dx, dy, flags, wheel),
+            },
+            Input::Mouse { .. } => {}
         }
         true
+    }
+
+    /// Whether a seat has a mouse of its own (another PC's keyboard and mouse are one device).
+    fn a_player_has_a_mouse(&self) -> bool {
+        self.seats.iter().any(|s| s.devices.iter().any(|d| d.starts_with(MOUSE_PREFIX) || is_remote(d)))
+    }
+
+    /// The desktop's pointer is hidden over the copies of players without a keyboard and mouse while another player has
+    /// a mouse: it is that player's, who has a cursor in their own copy. Not while the control keys hold a takeover,
+    /// which steers by it, nor with Couchlink's cursors switched off.
+    fn hide_pointers(&mut self) {
+        let hide = show_cursors() && !self.host_takeover && self.a_player_has_a_mouse();
+        for s in self.seats.iter_mut().filter(|s| s.devices.iter().any(|d| d == PAD_KBM_DEVICE)) {
+            s.feed.set_hide_pointer(hide);
+        }
     }
 
     /// With host control off for `device`: keys and buttons it still holds down in a copy are let go there.
@@ -799,6 +804,7 @@ impl Drop for KbmGuard {
             reg.host_takeover = false;
             reg.host = HostRoute::default();
         }
+        reg.hide_pointers();
     }
 }
 
@@ -856,6 +862,7 @@ pub fn toggle_takeover() -> Option<bool> {
             return None;
         }
         reg.host_takeover = !reg.host_takeover;
+        reg.hide_pointers();
         reg.host_takeover
     };
     if on {
@@ -1063,6 +1070,7 @@ pub fn attach_shared(name: &str, devices: &[String], share_with: Option<&str>) -
     let id = reg.next_seat_id;
     reg.seats.push(Seat { id, name: name.to_string(), feed, devices: ids, pids: Vec::new(), held: Vec::new() });
     reg.update_handles();
+    reg.hide_pointers();
     Ok(KbmGuard { id, name: name.to_string() })
 }
 
@@ -1093,6 +1101,7 @@ pub fn reassign(seats: &[Vec<String>]) -> Vec<usize> {
         }
     }
     reg.update_handles();
+    reg.hide_pointers();
     let fed_any = !fed.is_empty();
     (0..seats.len()).filter(|i| fed_any && !fed.contains(i) && !feed_devices(&seats[*i]).is_empty()).collect()
 }
@@ -1113,6 +1122,7 @@ pub fn attach_pad(name: &str, share_with: Option<&str>) -> Result<KbmGuard, Stri
     let id = reg.next_seat_id;
     reg.seats.push(Seat { id, name: name.to_string(), feed, devices: vec![PAD_KBM_DEVICE.to_string()], pids: Vec::new(), held: Vec::new() });
     reg.update_handles();
+    reg.hide_pointers();
     Ok(KbmGuard { id, name: name.to_string() })
 }
 
@@ -1609,6 +1619,7 @@ pub fn test_host(spare: bool, takeover: bool, pointer: fn() -> Option<Pointer>) 
     reg.host_spare = spare;
     reg.host_takeover = takeover;
     reg.pointer = Some(pointer);
+    reg.hide_pointers();
 }
 
 /// Only-while-a-game-is-in-front in tests: whether it is on, and what is in front.
@@ -1632,6 +1643,7 @@ pub fn test_attach(name: &str, devices: &[String]) -> Result<KbmGuard, String> {
     let id = reg.next_seat_id;
     reg.seats.push(Seat { id, name: name.to_string(), feed, devices: ids, pids: Vec::new(), held: Vec::new() });
     reg.update_handles();
+    reg.hide_pointers();
     Ok(KbmGuard { id, name: name.to_string() })
 }
 
@@ -1716,6 +1728,8 @@ mod tests {
         ]);
         assert_eq!(devs.len(), 2);
         assert_ne!(devs[0].id, devs[1].id, "keyboard and touchpad are two devices although both are in the computer container");
+        let named = group(vec![iface(Kind::Mouse, r"\\?\HID#MSFT0001&Col01#5&1#{378de44c}", 2, "Microsoft HIDI2C Device", comp, r"ACPI\MSFT0001\1")]);
+        assert_eq!(named[0].name, "Built-in touchpad");
     }
 
     #[test]
@@ -1770,6 +1784,7 @@ mod tests {
     const KBD1: &str = r"\\?\HID#VID_046D&PID_C31C#7&2f1c3b9a&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
     const KBD2: &str = r"\\?\HID#VID_046D&PID_C31C#7&1a2b3c4d&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
     const KBD3: &str = r"\\?\HID#VID_046D&PID_C31C#7&5e6f7a8b&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+    const MOUSE2: &str = r"\\?\HID#VID_17EF&PID_60E4#7&bb11cc22&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}";
     const MOUSE1: &str = r"\\?\HID#VID_1532&PID_0043#7&aa11bb22&0&0000#{378de44c-56ef-11d1-bc8c-00a0c91405dd}";
 
     #[test]
@@ -1999,9 +2014,50 @@ mod tests {
         assert!(reassign(&[vec![k.id.clone()], vec![m.id.clone()]]).is_empty());
         test_input(&k.id, Input::Key { vk: 0x41, scan: 0x1E, flags: 0 });
         test_input(&m.id, Input::Mouse { dx: 1, dy: 0, flags: 0, wheel: 0 });
-        assert_eq!((head(a.name()), head(b.name())), (1, 2));
+        // Player 2 also got the key let go that was still down when its keyboard left.
+        assert_eq!((head(a.name()), head(b.name())), (1, 3));
         // A third player's copy started without a feed of its own: named, so the log can say so.
         assert_eq!(reassign(&[vec![k.id.clone()], vec![], vec![m.id.clone()]]), [2]);
+        test_reset();
+    }
+
+    // Needs the feed, which is Windows only (as above).
+    #[cfg(windows)]
+    #[test]
+    fn a_spare_mouse_leaves_the_games_alone_while_a_player_has_one() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _l = test_lock();
+        test_reset();
+        let mine = test_add_device(Kind::Mouse, MOUSE1, 51);
+        let spare = test_add_device(Kind::Mouse, MOUSE2, 52);
+        let keys = test_add_device(Kind::Keyboard, KBD1, 53);
+        let pad = attach_pad("Local\\couchlink-kbm-unit-spare-0", None).expect("attach the pad's player");
+        add_pid(pad.name(), 100);
+        let hidden = |name: &str| registry().seats.iter().find(|s| s.name == name).unwrap().feed.hides_pointer();
+        test_host(true, false, test_pointer);
+        POINTER_PID.store(100, Relaxed);
+        // Only controllers play: whoever sits at the PC can click in a copy, and sees the pointer.
+        let click = Input::Mouse { dx: 1, dy: 0, flags: mouse_flags::LEFT_DOWN | mouse_flags::LEFT_UP, wheel: 0 };
+        test_input(&spare.id, click);
+        assert_eq!((feed_head(pad.name()), hidden(pad.name())), (Some(1), false));
+        // A player with a mouse: a mouse nobody has does nothing in any copy, theirs reaches only their own.
+        let m = test_attach("Local\\couchlink-kbm-unit-spare-1", &[mine.id.clone()]).expect("attach the mouse's player");
+        assert!(hidden(pad.name()), "the pointer over the other copy is this player's");
+        test_input(&spare.id, click);
+        test_input(&mine.id, click);
+        assert_eq!((feed_head(pad.name()), feed_head(m.name())), (Some(1), Some(1)));
+        // A spare keyboard still works under the pointer, and the control keys still hand the mice over.
+        test_input(&keys.id, Input::Key { vk: 0x41, scan: 0x1E, flags: 0 });
+        test_input(&keys.id, Input::Key { vk: 0x41, scan: 0x1E, flags: key_flags::BREAK });
+        assert_eq!(feed_head(pad.name()), Some(3));
+        test_host(true, true, test_pointer);
+        assert!(!hidden(pad.name()));
+        test_input(&spare.id, click);
+        assert_eq!(feed_head(pad.name()), Some(4));
+        test_host(true, false, test_pointer);
+        drop(m);
+        assert!(!hidden(pad.name()), "nobody has a mouse any more");
+        drop(pad);
         test_reset();
     }
 

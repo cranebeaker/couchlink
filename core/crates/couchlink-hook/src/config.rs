@@ -54,6 +54,8 @@ pub struct HookConfig {
     /// named: the one that does not fit is skipped).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub preload: Vec<PathBuf>,
+    /// Keep Steam's overlay out of the copy, also when Steam's own library loads it (the overlay is switched off).
+    pub no_overlay: bool,
     /// Object names Steam uses the same in every Steam (its overlay channels), renamed with `steam_suffix` in a seat's
     /// own Steam and in that seat's game copy, so they talk to each other and not to the Steam of the person at the PC.
     /// Covers mutexes, events, semaphores and shared memory (substring match, case-insensitive).
@@ -190,6 +192,7 @@ mod tests {
             hook_children: true,
             own_pads: Some(vec![r"\?\HID#VID_054C&PID_0CE6#1#{4d1e55b2}".into()]),
             preload: vec![PathBuf::from("C:/Steam/GameOverlayRenderer64.dll")],
+            no_overlay: true,
             children_only: vec!["gameoverlayui64.exe".into()],
             steam_names: vec!["SteamXInput".into()],
             steam_suffix: Some("_couchlink_seat2".into()),
@@ -210,6 +213,7 @@ mod tests {
         assert_eq!(m["config"]["hook_children"], true);
         assert_eq!(m["config"]["own_pads"][0], r"\?\HID#VID_054C&PID_0CE6#1#{4d1e55b2}");
         assert_eq!(m["config"]["preload"][0], "C:/Steam/GameOverlayRenderer64.dll");
+        assert_eq!(m["config"]["no_overlay"], true);
         let plain = config_message(&HookConfig::default(), &HookOptions::default());
         assert!(plain["config"].get("own_pads").is_none() && plain["config"].get("preload").is_none());
     }

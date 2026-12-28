@@ -14,6 +14,7 @@ namespace cl {
 constexpr uint32_t kKbmMagic = 0x4D4B4C43;  // "CLKM"
 constexpr uint32_t kKbmVersion = 1;
 constexpr uint32_t kKbmFlagConnected = 1;
+constexpr uint32_t kKbmFlagHidePointer = 2;  // the desktop's pointer is another player's: hide it over this copy
 constexpr uint32_t kKbmMaxDevices = 8;
 constexpr uint32_t kKbmHeaderSize = 128;
 constexpr uint32_t kKbmRingCap = 1024;  // events, a power of two
@@ -29,10 +30,15 @@ constexpr uint16_t kKbmKeyBreak = 1;  // key released (RI_KEY_BREAK)
 constexpr uint16_t kKbmKeyE0 = 2;     // extended key (RI_KEY_E0)
 constexpr uint16_t kKbmKeyE1 = 4;     // Pause (RI_KEY_E1)
 
+// KbmEvent::c for mice: the event also says where the desktop's pointer is in the copy's window (host control). The high
+// half of x and y is that place (0 .. 65535 across the client area, whatever size the game thinks it has), the low
+// half the relative movement (signed), for a game that hides its cursor.
+constexpr uint16_t kKbmMouseAt = 1;
+
 struct KbmHeader {
     uint32_t magic;           //  0  kKbmMagic
     uint32_t version;         //  4  kKbmVersion
-    uint32_t flags;           //  8  bit 0: seat has devices (connected)
+    uint32_t flags;           //  8  kKbmFlag*
     uint32_t head;            // 12  number of events ever written; event n lives in ring[n % kKbmRingCap]
     uint32_t capacity;        // 16  kKbmRingCap
     uint32_t device_count;    // 20  devices of the seat, indices used by KbmEvent::dev
@@ -53,7 +59,7 @@ struct KbmEvent {
     uint8_t dev;   // index into the seat's devices
     uint16_t a;    // key: virtual key (raw VKey);            mouse: RI_MOUSE_* button flags (usButtonFlags)
     uint16_t b;    // key: scan code (MakeCode);              mouse: usButtonData (wheel delta, signed)
-    uint16_t c;    // key: kKbmKey* flags;                    mouse: unused
+    uint16_t c;    // key: kKbmKey* flags;                    mouse: 0 or kKbmMouseAt
     int32_t x;     // key: unused;                            mouse: relative X (lLastX)
     int32_t y;     // key: unused;                            mouse: relative Y (lLastY)
 };

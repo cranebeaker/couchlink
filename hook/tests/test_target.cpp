@@ -460,6 +460,13 @@ void RunCommands(const std::wstring& file) {
             if (g_dialog) DestroyWindow(g_dialog);
             g_dialog = nullptr;
             res = "closedialog";
+        } else if (name == L"loadlib") {
+            // `loadlib <path without spaces>`: whether the DLL loads, through the wide and the narrow call.
+            wchar_t path[MAX_PATH] = {};
+            swscanf(line.c_str(), L"%*ls %259ls", path);
+            char narrow[MAX_PATH] = {};
+            WideCharToMultiByte(CP_ACP, 0, path, -1, narrow, MAX_PATH, nullptr, nullptr);
+            res = std::string("loadlib=") + (LoadLibraryW(path) ? "1" : "0") + (LoadLibraryExA(narrow, nullptr, 0) ? "1" : "0");
         } else if (name == L"setcursor0") {
             SetCursor(nullptr);
             res = "setcursor0";

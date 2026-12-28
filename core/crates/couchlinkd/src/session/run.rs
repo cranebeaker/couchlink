@@ -592,6 +592,7 @@ impl Run {
             linux: None,
             log: seat.map(|i| crate::logfile::copy_log(&recipe.id, self.seats[i].plan.seat)),
             preload: self.preload(seat),
+            no_overlay: seat.is_some() && super::recipes::real_steam(recipe) && !super::recipes::overlay_for(&self.plan.state_dir, recipe),
             block_desktop_kbm: seat.is_some_and(|i| {
                 let has_kbm = |devs: &[String]| devs.iter().any(|d| d == "kbm:system" || super::rawkbm::is_kbm_id(d));
                 // With host control on every copy gets a feed, so the desktop's keys reach only the copy under the pointer.
@@ -666,6 +667,7 @@ impl Run {
             log: None,
             block_desktop_kbm: false,
             preload: Vec::new(),
+            no_overlay: false,
         };
         let launched = self.deps.launcher.launch(&spec)?;
         self.helpers.push(launched.child);

@@ -412,6 +412,7 @@ mod tests {
             log: None,
             block_desktop_kbm: false,
             preload: Vec::new(),
+            no_overlay: false,
         }
     }
 

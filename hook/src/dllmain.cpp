@@ -118,6 +118,7 @@ bool ParseConfig(const Json& j, Config& cfg, std::string& err) {
     if (const Json* v = j.get("feed"); v && v->isStr() && !v->s.empty()) cfg.feed = Widen(v->s);
     if (const Json* v = j.get("kbm_feed"); v && v->isStr() && !v->s.empty()) cfg.kbm_feed = Widen(v->s);
     if (const Json* v = j.get("fake_cursor")) cfg.fake_cursor = v->asBool(false);
+    if (const Json* v = j.get("no_overlay")) cfg.no_overlay = v->asBool(false);
     if (const Json* v = j.get("hook_children")) cfg.hook_children = v->asBool(false);
     if (const Json* v = j.get("children_only"); v && v->isArr()) {
         for (const Json& n : v->a) {

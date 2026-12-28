@@ -50,6 +50,9 @@ class Device {
   bool get isRemote => connection == 'network' || id.startsWith('kbd:net-') || id.startsWith('pad:net-');
   bool get isMouse => id.startsWith('mouse:');
 
+  Device _named(String name) =>
+      Device(id: id, kind: kind, name: name, family: family, connection: connection, battery: battery, charging: charging, canTurnOff: canTurnOff, seat: seat);
+
   factory Device.fromJson(Map<String, dynamic> j) => Device(
         id: _str(j['id']),
         kind: _str(j['kind'], 'gamepad'),
@@ -61,6 +64,20 @@ class Device {
         canTurnOff: j['can_turn_off'] == true,
         seat: j['seat'] is num ? (j['seat'] as num).toInt() : null,
       );
+}
+
+/// Two controllers of one name (any two pads Windows sees as Xbox controllers, say) get a number, in the list's order, so
+/// the player can tell which is which.
+List<Device> numberAlike(List<Device> devices) {
+  final count = <String, int>{};
+  for (final d in devices) {
+    if (!d.isKeyboard && !d.isMouse) count[d.name] = (count[d.name] ?? 0) + 1;
+  }
+  final at = <String, int>{};
+  return [
+    for (final d in devices)
+      if (d.isKeyboard || d.isMouse || count[d.name] == 1) d else d._named('${d.name} #${at[d.name] = (at[d.name] ?? 0) + 1}'),
+  ];
 }
 
 class Seat {
@@ -342,7 +359,7 @@ class DaemonState {
     final devs = j['devices'];
     final disp = j['displays'];
     return DaemonState(
-      devices: devs is List ? devs.whereType<Map>().map((m) => Device.fromJson(m.cast<String, dynamic>())).toList() : const [],
+      devices: devs is List ? numberAlike([for (final m in devs.whereType<Map>()) Device.fromJson(m.cast<String, dynamic>())]) : const [],
       seats: seats,
       displays: disp is List ? disp.whereType<Map>().map((m) => DisplayInfo.fromJson(m.cast<String, dynamic>())).toList() : const [],
       screens: j['screens'] is List ? (j['screens'] as List).whereType<Map>().map((m) => ScreenArrangement.fromJson(m.cast<String, dynamic>())).toList() : const [],
@@ -584,6 +601,8 @@ class GameInfo {
     this.overlay = false,
     this.hasOverlay = false,
     this.steamChoice,
+    this.canSeparate = false,
+    this.played = false,
     this.tips = const [],
     this.installs = const [],
   });
@@ -621,8 +640,14 @@ class GameInfo {
   /// The game has an overlay Couchlink can bring: Goldberg's, or Steam's own for a game on real Steam (Windows).
   final bool hasOverlay;
 
-  /// The player's Steam choice: `needed`, `not_needed`, or null for automatic. [steam] already says what a start uses.
+  /// The player's Steam choice: `needed`, `not_needed`, `separate`, or null for automatic. [steam] already says what a start uses.
   final String? steamChoice;
+
+  /// `separate` can be chosen: every copy gets a Steam identity of its own on this PC.
+  final bool canSeparate;
+
+  /// Players report that it works although it has no recipe.
+  final bool played;
 
   /// How to play, in plain sentences.
   final List<String> tips;
@@ -636,6 +661,8 @@ class GameInfo {
   /// The same game with the Steam [choice] made, as couchlinkd would list it (for a client that keeps the list itself).
   GameInfo withSteamChoice(String? choice) => _copy(
         steam: switch ((choice, steam)) {
+          ('separate', _) when canSeparate => 'goldberg',
+          (_, 'goldberg') when canSeparate => choice == 'not_needed' ? 'none' : 'shared',
           ('needed', 'none') => 'shared',
           ('not_needed', 'shared') => 'none',
           _ => steam,
@@ -659,6 +686,8 @@ class GameInfo {
         overlay: overlay ?? this.overlay,
         hasOverlay: hasOverlay,
         steamChoice: identical(steamChoice, _keep) ? this.steamChoice : steamChoice as String?,
+        canSeparate: canSeparate,
+        played: played,
         tips: tips,
         installs: installs,
       );
@@ -694,6 +723,8 @@ class GameInfo {
       overlay: j['overlay'] == true,
       hasOverlay: j['has_overlay'] == true || j['steam'] == 'goldberg',
       steamChoice: _strOrNull(j['steam_choice']),
+      canSeparate: j['can_separate'] == true,
+      played: j['played'] == true,
       tips: [if (j['tips'] is List) for (final x in j['tips'] as List) if (x is String) x],
       installs: [
         if (j['installs'] is List)

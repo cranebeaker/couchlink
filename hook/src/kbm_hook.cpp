@@ -495,6 +495,20 @@ void NoteClick(HWND anchor, HWND target, POINT client) {
 void OnMouse(const KbmEvent& e, Batch& b, HWND anchor) {
     EnsureCursor(anchor);
     int dx = e.x, dy = e.y;
+    if (e.c & kKbmMouseAt) {
+        dx = static_cast<int16_t>(e.x & 0xFFFF);
+        dy = static_cast<int16_t>(e.y & 0xFFFF);
+        RECT r = ClientBounds(anchor);
+        // While the game shows its cursor it goes exactly under the desktop's pointer. Adding up movements would keep any
+        // difference (the window was resized, the game moved its cursor) and clicks would land beside the pointer.
+        if (CursorVisible() && r.right > r.left && r.bottom > r.top) {
+            auto place = [](int32_t v, LONG from, LONG to) {
+                return static_cast<int>(from + ((static_cast<int64_t>(static_cast<uint32_t>(v) >> 16) * (to - from)) >> 16));
+            };
+            dx = place(e.x, r.left, r.right) - g_s.cx;
+            dy = place(e.y, r.top, r.bottom) - g_s.cy;
+        }
+    }
     uint16_t flags = e.a;
     bool moved = false;
     if (dx || dy) {
@@ -977,7 +991,9 @@ void KbmDiMouseState(int32_t* x, int32_t* y, int32_t* z, uint8_t buttons[8], boo
     if (consume) g_s.di_dx = g_s.di_dy = g_s.di_dz = 0;
 }
 
-bool KbmHidesRealPointer() { return g_kbm && g_cfg.fake_cursor && o_SetCursor && !SteamOverlayTakesRealInput(); }
+bool KbmHidesRealPointer() {
+    return g_kbm && (g_cfg.fake_cursor || (g_kbm->flags & kKbmFlagHidePointer)) && o_SetCursor && !SteamOverlayTakesRealInput();
+}
 
 void KbmHideRealPointer() { o_SetCursor(nullptr); }
 

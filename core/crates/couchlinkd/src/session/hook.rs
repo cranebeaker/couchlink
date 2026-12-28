@@ -202,6 +202,7 @@ impl Launcher for HookLauncher {
             // Games that read controllers through DirectInput, Raw Input or HID see only this seat's.
             own_pads: Some(own_pad_paths(&spec.devices)),
             preload: spec.preload.clone(),
+            no_overlay: spec.no_overlay,
             ..Default::default()
         };
         if let Some(s) = stand_in_for(spec) {
@@ -328,6 +329,7 @@ fn launch_as_seat_user(spec: &LaunchSpec, account: &couchlink_steam::AccountsCon
         hook_children: spec.hook_children,
         own_pads: Some(own_pad_paths(&spec.devices)),
         preload: spec.preload.clone(),
+        no_overlay: spec.no_overlay,
         // The overlay channels of this seat's own Steam (see couchlink_steam::OVERLAY_CHANNELS).
         steam_names: couchlink_steam::OVERLAY_CHANNELS.iter().map(|n| n.to_string()).collect(),
         steam_suffix: spec.run_as.as_ref().map(|a| a.overlay_suffix()),
@@ -612,6 +614,7 @@ mod tests {
             log: None,
             block_desktop_kbm: false,
             preload: Vec::new(),
+            no_overlay: false,
         };
         let undoers = Undoers::new();
         register_undoers(&undoers);

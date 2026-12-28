@@ -173,7 +173,7 @@ class _LibraryViewState extends State<LibraryView> {
                                       playGame(context, r);
                                     },
                                   ),
-                                  Tag(r.tier.label, kind: tagKind(r.tier)),
+                                  Tag(r.badge, kind: tagKind(r.tier)),
                                   if (r.id.startsWith('try-own-'))
                                     CButton(key: const ValueKey('remove-game'), label: t('Remove from Couchlink'), small: true, onTap: () => _removeGame(scope, r.id)),
                                 ]),
@@ -197,8 +197,8 @@ class _LibraryViewState extends State<LibraryView> {
                 _Note(t('None of the games Couchlink supports are on this PC yet. Pick All to see them.')),
               // Your games first, then every other game Couchlink supports that is not on this PC yet.
               for (final (label, games, key) in [
-                ('On this PC', [for (final g in here) if (g.tier != Tier.tryIt) g], 'section-installed'),
-                ('Try it: your other games', [for (final g in here) if (g.tier == Tier.tryIt) g], 'section-try'),
+                ('On this PC', [for (final g in here) if (g.tier != Tier.tryIt || g.played) g], 'section-installed'),
+                ('Try it: your other games', [for (final g in here) if (g.tier == Tier.tryIt && !g.played) g], 'section-try'),
                 if (!onlyHere) ('Not on this PC yet', notHere, 'section-more'),
               ])
                 if (games.isNotEmpty) ...[
@@ -299,7 +299,7 @@ class _GameCard extends StatelessWidget {
             Text(game.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: txt(context, size: 13.5, weight: FontWeight.w600, height: 1.25)),
             const SizedBox(height: 6),
             Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
-              Tag(game.tier.label, kind: tagKind(game.tier)),
+              Tag(game.badge, kind: tagKind(game.tier)),
               if (game.controls) const Tag('Pad controls'),
               Text(game.installed ? (game.minPlayers == game.maxPlayers ? countPlayers(game.minPlayers) : t('{min} to {max} players', {'min': game.minPlayers, 'max': game.maxPlayers})) : t('Not installed'), style: txt(context, size: 12, color: c.ink2, height: 1.3)),
             ]),
@@ -341,6 +341,7 @@ class _GameSheetState extends State<GameSheet> {
           Tier.native => t('Couchlink starts the game once, gives it the controllers in seat order and keeps other devices away from it.'),
           Tier.sdk => t('The mod talks to Couchlink: each copy learns its seat, its controller and its part of the screen, then joins the host by itself.'),
           Tier.recipe => t('A community recipe tells Couchlink how to run separate copies, keep their saves apart and connect them over a pretend LAN.'),
+          Tier.tryIt when g.played => t('No recipe yet, but players report that it works. Couchlink starts one copy per player with safe defaults.'),
           Tier.tryIt =>
             'No recipe yet. Couchlink starts one copy per player with safe defaults: separate windows, each player\u2019s own controller, single-instance checks lifted. The copies then meet through the game\u2019s own multiplayer, which works best when every extra player has their own Steam account (Players, Steam).',
         };
@@ -390,7 +391,7 @@ class _GameSheetState extends State<GameSheet> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                                  Tag(g.tier.label, kind: tagKind(g.tier)),
+                                  Tag(g.badge, kind: tagKind(g.tier)),
                                   Text(g.minPlayers == g.maxPlayers ? countPlayers(g.minPlayers) : t('{min} to {max} players', {'min': g.minPlayers, 'max': g.maxPlayers}), style: txt(context, size: 12, color: c.ink3)),
                                 ]),
                                 const SizedBox(height: 14),
@@ -537,12 +538,13 @@ class _SteamChoice extends StatelessWidget {
     final c = context.c;
     final scope = Scope.of(context);
     // Goldberg and every-player-on-their-own-account games keep how their recipe uses Steam.
-    final fixed = game.steam == 'goldberg' || game.steam == 'accounts';
+    final fixed = (game.steam == 'goldberg' && !game.canSeparate) || game.steam == 'accounts';
     final choice = game.steamChoice ?? 'auto';
     final needs = game.steam == 'shared' || game.steam == 'accounts';
     final text = switch (choice) {
       'needed' => t('When a session starts, Couchlink opens your Steam and the Steam of every player with their own account, and waits until they are signed in.'),
       'not_needed' => t('Steam stays out of it: no Steam is opened and every copy runs as it is.'),
+      'separate' => t('Every copy gets a Steam identity of its own on this PC, so players can join each other without a second Steam account. Pick it when a second player cannot join the first. Online servers that check Steam accounts will refuse these copies.'),
       _ => needs
           ? t('Couchlink found this is a Steam game, so it opens your Steam and every player’s own when a session starts.')
           : t('Couchlink found no Steam in this game. Pick Needed if it only runs with Steam.'),
@@ -555,7 +557,12 @@ class _SteamChoice extends StatelessWidget {
         if (!fixed) ...[
           Seg<String>(
             keyPrefix: 'steam-choice',
-            options: const [('auto', 'Automatic'), ('needed', 'Needed'), ('not_needed', 'Not needed')],
+            options: [
+              ('auto', 'Automatic'),
+              ('needed', 'Needed'),
+              ('not_needed', 'Not needed'),
+              if (game.canSeparate) ('separate', 'One per player'),
+            ],
             value: choice,
             onChanged: (v) async {
               final err = await scope.client.setGameSteam(game.recipe, v == 'auto' ? null : v);

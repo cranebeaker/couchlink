@@ -331,9 +331,15 @@ pub fn explain_error(text: &str) -> String {
     text.to_string()
 }
 
+/// Steam games that players report working under "Try it", from start to playing together: the Library marks them.
+const PLAYED: [u32; 1] = [
+    1158310, // Crusader Kings III
+];
+
 /// Grand Theft Auto V refuses to start by itself, so a "Try it" copy goes through Paragon (custom servers with a
 /// launcher and accounts of their own) when the player has its program in the game's folder. Each player keeps their
-/// own Paragon login and game settings, which hold the window's size.
+/// own Paragon login and game settings, which hold the window's size. Paragon's other program, `ParaPlay.exe`, is the same
+/// file for both editions of the game; it is only used when the player picks it.
 pub fn gta_through_paragon(game_dir: &Path, r: &mut Recipe) {
     let file = |e: &str| e.rsplit('/').next().unwrap_or(e).to_lowercase();
     let paragon = |name: &str| name.starts_with("paragon") && name.ends_with(".exe");
@@ -344,11 +350,13 @@ pub fn gta_through_paragon(game_dir: &Path, r: &mut Recipe) {
         let mut own: Vec<String> = std::fs::read_dir(game_dir)
             .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| paragon(&n.to_lowercase())).collect())
             .unwrap_or_default();
-        own.sort();
+        // Both editions' programs may be there: the one for this edition goes first.
+        let other = if file(&r.launch.exe) == "gta5_enhanced.exe" || !game_dir.join("GTA5.exe").is_file() { "legacy" } else { "enhanced" };
+        own.sort_by_key(|n| (n.to_lowercase().contains(other), n.clone()));
         let Some(exe) = own.into_iter().next() else { return };
         r.launch.exe = exe;
     }
-    if !paragon(&file(&r.launch.exe)) {
+    if !paragon(&file(&r.launch.exe)) && file(&r.launch.exe) != "paraplay.exe" {
         return;
     }
     r.launch.children = true;
@@ -663,16 +671,21 @@ pub fn launch_exe_present(dir: &Path, recipe: &Recipe) -> bool {
     exe.contains('$') || dir.join(exe).is_file() || Path::new(exe).is_file()
 }
 
-/// The player's "Steam" choices per game (`<state>/steam.json`: recipe id to `needed` or `not_needed`); a game left out
+/// Whether `separate` can be chosen: a Steam game Couchlink starts without a recipe. online-fix brings a Steam of its own.
+fn can_separate(recipe: &Recipe, game_dir: &Path) -> bool {
+    recipe.source == "try" && recipe.matching.steam_app_id.is_some() && super::steam::online_fix(game_dir).is_none()
+}
+
+/// The player's "Steam" choices per game (`<state>/steam.json`: recipe id to `needed`, `not_needed` or `separate`); a game left out
 /// is automatic.
 pub fn steam_choices(state_dir: &Path) -> std::collections::BTreeMap<String, String> {
     std::fs::read(state_dir.join("steam.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// Save the Steam choice for a game: `needed`, `not_needed`, or `None` for automatic.
+/// Save the Steam choice for a game: `needed`, `not_needed`, `separate`, or `None` for automatic.
 pub fn set_steam_choice(state_dir: &Path, recipe: &str, choice: Option<&str>) -> Result<(), String> {
-    if let Some(c) = choice.filter(|c| !matches!(*c, "needed" | "not_needed")) {
-        return Err(format!("unknown Steam choice {c:?} (needed, not_needed or none)"));
+    if let Some(c) = choice.filter(|c| !matches!(*c, "needed" | "not_needed" | "separate")) {
+        return Err(format!("unknown Steam choice {c:?} (needed, not_needed, separate or none)"));
     }
     let mut all = steam_choices(state_dir);
     match choice {
@@ -687,13 +700,15 @@ pub fn set_steam_choice(state_dir: &Path, recipe: &str, choice: Option<&str>) ->
 
 /// The game as a session runs it as far as Steam goes: online-fix found in its folder makes it a Steam game, then the
 /// player's choice wins. Needed makes a game without Steam play on real Steam (each player on their own account);
-/// not needed keeps Steam out of a game that would use real Steam. Goldberg and `accounts` recipes keep their mode.
+/// not needed keeps Steam out of a game that would use real Steam. Separate gives every copy of a Steam game an identity
+/// of its own on this PC (Goldberg), for games that take copies on one account for the same player and let only one in. Goldberg and `accounts` recipes keep their mode.
 pub fn apply_steam_choice(state_dir: &Path, recipe: &mut Recipe, game_dir: &Path) {
     use couchlink_core::recipe::SteamMode;
     super::online_fix_steam(recipe, game_dir);
     match (steam_choices(state_dir).get(&recipe.id).map(String::as_str), recipe.steam) {
         (Some("needed"), SteamMode::None) => recipe.steam = SteamMode::Shared,
         (Some("not_needed"), SteamMode::Shared) => recipe.steam = SteamMode::None,
+        (Some("separate"), SteamMode::Shared) if can_separate(recipe, game_dir) => recipe.steam = SteamMode::Goldberg,
         _ => {}
     }
 }
@@ -717,6 +732,7 @@ pub fn game_info(locators: &[Locator], state_dir: &Path, r: &Recipe) -> GameInfo
     let folders = if r.requires.is_empty() { Default::default() } else { recipe_machine_vars(r) };
     let requires = r.requires.iter().map(|q| couchlink_core::SetupStep { text: q.hint.clone(), done: path.as_deref().is_some_and(|p| require_met(p, q, &folders)) });
     let setup = finds.chain(requires).collect();
+    let path_dir = path.clone();
     GameInfo {
         recipe: r.id.clone(),
         game: r.game.clone(),
@@ -733,6 +749,8 @@ pub fn game_info(locators: &[Locator], state_dir: &Path, r: &Recipe) -> GameInfo
         overlay: overlay_for(state_dir, r),
         has_overlay: has_overlay(r),
         steam_choice: steam_choices(state_dir).get(&r.id).cloned(),
+        can_separate: path_dir.as_deref().is_some_and(|d| can_separate(r, d)),
+        played: r.source == "try" && r.matching.steam_app_id.is_some_and(|id| PLAYED.contains(&id)),
         tips: r.tips.clone(),
         installs: r.fetch.iter().map(|f| couchlink_core::session::InstallInfo { name: f.name.clone(), source: f.source.clone(), license: f.license.clone() }).collect(),
     }
@@ -804,6 +822,19 @@ mod tests {
         gta_through_paragon(&gta, &mut r);
         assert_eq!((r.launch.exe.as_str(), r.launch.children), ("Paragon Enhanced.exe", true));
         assert!(r.files.saves.iter().any(|s| s == "$APPDATA/Paragon"));
+        // Both editions' programs in the folder: each edition takes its own.
+        std::fs::write(gta.join("Paragon_Legacy.exe"), b"MZ").unwrap();
+        std::fs::write(gta.join("Paragon_Enhanced.exe"), b"MZ").unwrap();
+        std::fs::remove_file(gta.join("Paragon Enhanced.exe")).unwrap();
+        let through = |exe: &str| {
+            let mut r = try_recipe(271590, "Grand Theft Auto V", exe).unwrap();
+            gta_through_paragon(&gta, &mut r);
+            (r.launch.exe.clone(), r.launch.children, r.files.saves.iter().any(|s| s == "$LOCALAPPDATA/Paragon"))
+        };
+        assert_eq!(through("GTA5_Enhanced.exe"), ("Paragon_Enhanced.exe".to_string(), true, true));
+        std::fs::write(gta.join("GTA5.exe"), b"MZ").unwrap();
+        assert_eq!(through("GTA5.exe"), ("Paragon_Legacy.exe".to_string(), true, true));
+        assert_eq!(through("ParaPlay.exe"), ("ParaPlay.exe".to_string(), true, true), "picked by hand: kept, with a login per player");
         std::fs::remove_dir_all(&ck).unwrap();
         assert_eq!(steam_program(&g, "Dying Light", Some("gone.exe")).as_deref(), Some("DyingLightGame.exe"), "a missing Steam exe falls back");
         assert_eq!(program_in(&g, "DevTools.exe").as_deref(), Some("DevTools.exe"));

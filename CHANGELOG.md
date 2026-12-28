@@ -3,6 +3,30 @@
 What changed in each Couchlink release. Downloads and older notes are on the
 [releases page](https://github.com/cranebeaker/couchlink/releases).
 
+## 0.1.35
+
+### Added
+
+- **Steam: One per player**, in the sheet of a Steam game without a recipe. Every copy gets a Steam identity of its own
+  on this PC, for games that let only one of two copies on the same account join (Valheim and Enshrouded, by the
+  reports). Online servers that check Steam accounts will refuse these copies.
+- **Works** instead of "Try it" on games that players report working without a recipe. Crusader Kings III is the first,
+  reported by Pax.
+
+### Fixed
+
+- **One mouse controlling two games.** A mouse without a player moved whichever game was under the pointer, also when the
+  players had mice of their own. It now does that only while no player has a mouse.
+- **A second cursor over the games of players on controllers.** The PC's own pointer is hidden there too.
+- **The PC's mouse clicking beside its pointer.** Moving a controller player's game with the PC's mouse now goes to the
+  exact place instead of adding up movements.
+- **Steam's overlay opening although it is switched off.** Steam's own library brought it into the game; it is now kept
+  out.
+- **A laptop's touchpad** is called Built-in touchpad instead of Microsoft HIDI2C Device, and controllers of one name are
+  numbered.
+- **Grand Theft Auto V with Paragon**: picking ParaPlay.exe by hand now also gives each player their own login and
+  settings, and with both editions' programs in the folder Couchlink takes the one for the installed edition.
+
 ## 0.1.34
 
 ### Fixed

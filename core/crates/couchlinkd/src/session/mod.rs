@@ -207,7 +207,7 @@ impl Config {
         exe.is_file().then_some(exe)
     }
 
-    /// `set_game_steam`: whether a game needs Steam (`needed`, `not_needed`), or with `None` back to automatic.
+    /// `set_game_steam`: whether a game needs Steam (`needed`, `not_needed`, `separate`), or with `None` back to automatic.
     pub fn set_game_steam(&self, recipe: &str, choice: Option<&str>) -> Result<(), String> {
         if !self.load().recipes.iter().any(|r| r.id == recipe) {
             return Err(format!("no game {recipe}"));
@@ -557,6 +557,17 @@ mod tests {
         recipes::apply_steam_choice(&state, &mut r, &game);
         assert_eq!(r.steam, SteamMode::Shared, "automatic again: online-fix found");
         assert!(recipes::set_steam_choice(&state, "own-game", Some("maybe")).is_err());
+        // Separate: a Steam game's copies each get an identity of their own, so they can join each other.
+        let valheim = temp("steam-choice-separate");
+        std::fs::write(valheim.join("valheim.exe"), b"MZ").unwrap();
+        let mut r = recipes::try_recipe(892970, "Valheim", "valheim.exe").unwrap();
+        recipes::set_steam_choice(&state, &r.id, Some("separate")).unwrap();
+        recipes::apply_steam_choice(&state, &mut r, &valheim);
+        assert_eq!(r.steam, SteamMode::Goldberg);
+        recipes::set_steam_choice(&state, "own-game", Some("separate")).unwrap();
+        let mut r = fresh();
+        recipes::apply_steam_choice(&state, &mut r, &game);
+        assert_eq!(r.steam, SteamMode::Shared, "online-fix brings a Steam of its own");
     }
 
     #[test]

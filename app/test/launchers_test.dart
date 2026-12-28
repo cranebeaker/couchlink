@@ -78,6 +78,40 @@ void main() {
     expect(client.shortcuts, ['b2']);
   });
 
+  testWidgets('a Steam game without a recipe can give every copy its own Steam identity, and back', (tester) async {
+    final client = FakeClient(animate: false, games: const [
+      GameInfo(recipe: 'try-steam-892970', game: 'Valheim', installed: true, path: 'C:/v', steam: 'shared', source: 'try', steamAppId: 892970, canSeparate: true),
+      GameInfo(recipe: 'try-steam-1158310', game: 'Crusader Kings III', installed: true, path: 'C:/ck', steam: 'shared', source: 'try', steamAppId: 1158310, played: true),
+    ]);
+    await pumpApp(tester, client, view: AppView.library, size: const Size(1400, 1300));
+    expect(find.descendant(of: byKey('game-try-steam-1158310'), matching: find.text('Works')), findsOneWidget);
+    expect(find.descendant(of: byKey('game-try-steam-892970'), matching: find.text('Try it')), findsOneWidget);
+    await tester.ensureVisible(byKey('game-try-steam-892970'));
+    await tester.tap(byKey('game-try-steam-892970'));
+    await settle(tester);
+    await tester.ensureVisible(byKey('steam-choice-separate'));
+    await tester.tap(byKey('steam-choice-separate'));
+    await settle(tester);
+    expect(client.steamChoices['try-steam-892970'], 'separate');
+    expect(client.games!.first.steam, 'goldberg');
+    expect(find.textContaining('without a second Steam account'), findsOneWidget);
+    await tester.ensureVisible(byKey('steam-choice-auto'));
+    await tester.tap(byKey('steam-choice-auto'));
+    await settle(tester);
+    expect(client.steamChoices['try-steam-892970'], isNull);
+    expect(client.games!.first.steam, 'shared');
+  });
+
+  test('controllers of one name are numbered', () {
+    final s = DaemonState.fromJson({
+      'devices': [
+        for (final (id, name) in [('pad:1', 'Xbox One Controller'), ('pad:2', 'DualSense'), ('pad:3', 'Xbox One Controller'), ('mouse:1', 'Mouse'), ('mouse:2', 'Mouse')])
+          {'id': id, 'name': name}
+      ],
+    });
+    expect([for (final d in s.devices) d.name], ['Xbox One Controller #1', 'DualSense', 'Xbox One Controller #2', 'Mouse', 'Mouse']);
+  });
+
   testWidgets('a game sheet sets whether the game needs Steam and leads to Start from other apps', (tester) async {
     final client = fake();
     await pumpApp(tester, client, view: AppView.library, size: const Size(1400, 1300));

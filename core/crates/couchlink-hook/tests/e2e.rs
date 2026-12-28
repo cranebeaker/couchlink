@@ -527,6 +527,29 @@ fn xinput_dll_variants_and_no_pad() {
     }
 }
 
+/// Steam's overlay switched off: the copy cannot load it, whichever call Steam's library uses; without the switch it can.
+#[test]
+fn steams_overlay_is_kept_out_when_it_is_off() {
+    if skip_inject() {
+        return;
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let s = Scratch::new("no-overlay");
+    for (arch, sys) in [("x64", "System32"), ("x86", "SysWOW64")] {
+        // Any harmless DLL under the overlay's name.
+        let dll = s.dir(arch).join("GameOverlayRenderer64.dll");
+        fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(sys).join("version.dll"), &dll).unwrap();
+        for off in [true, false] {
+            let name = format!("overlay-{arch}-{off}");
+            let mut c = kbm_command_copy(arch, &s, &name, HookConfig { no_overlay: off, ..Default::default() });
+            let r = c.say(&format!("loadlib {}", dll.display()));
+            let want = if off { "loadlib=00" } else { "loadlib=11" };
+            assert!(r["commands"].as_array().unwrap().iter().any(|c| c == want), "{arch} off={off}: {}", r["commands"]);
+            c.copy.finish();
+        }
+    }
+}
+
 /// Without test pads the hook forwards to the real driver, mapped to user 0, and still hides the other indices.
 #[test]
 fn real_xinput_passthrough_hides_other_users() {
@@ -784,6 +807,15 @@ struct KbmCopy {
     commands: usize,
 }
 
+/// A copy that takes commands, with a hook that has no keyboard and mouse feed.
+fn kbm_command_copy(arch: &str, s: &Scratch, name: &str, cfg: HookConfig) -> KbmCopy {
+    let cmd = s.path(&format!("{name}.cmd"));
+    let args: Vec<String> = vec!["--kbm".into(), "--xinput".into(), "none".into(), "--cmd-file".into(), cmd.display().to_string()];
+    let copy = start(arch, s, name, &args, Some((&cfg, &HOOK_OPTS_NO_XINPUT)));
+    copy.wait_until("the first keyboard / mouse report", |v| v["kbm"] == true);
+    KbmCopy { copy, cmd, commands: 0 }
+}
+
 fn kbm_start(arch: &str, s: &Scratch, name: &str, feed_name: &str, tweak: impl FnOnce(&mut HookConfig), extra: &[&str]) -> KbmCopy {
     let mut cfg = HookConfig { kbm_feed: Some(feed_name.to_string()), focus: true, ..Default::default() };
     tweak(&mut cfg);
@@ -956,6 +988,19 @@ fn kbm_two_copies(arch: &str) {
     a.wait("cursor hidden for the game", |v| v["state"]["cursor_info_showing"] == false);
     a.say("show 1");
     a.wait("cursor shown again", |v| v["state"]["cursor_info_showing"] == true);
+
+    // The desktop's mouse over a copy (host control): a shown cursor goes to the pointer's place in the window, wherever it
+    // was; a hidden one (looking around) takes the movement.
+    fa.push_mouse_at(0, (16, 32), (64, 64), (1, 1), 0, 0);
+    a.wait("at the pointer's place", |v| at(v, "cursor_client") == (16, 32));
+    a.say("setpos 50 5");
+    fa.push_mouse_at(0, (16, 32), (64, 64), (0, 0), mouse_flags::LEFT_DOWN, 0);
+    a.wait_log("LD 16,32");
+    fa.push_mouse(0, 0, 0, mouse_flags::LEFT_UP, 0);
+    a.say("show 0");
+    a.wait("cursor hidden once more", |v| v["state"]["cursor_info_showing"] == false);
+    fa.push_mouse_at(0, (40, 40), (64, 64), (3, -2), 0, 0);
+    a.wait("moved by the movement", |v| at(v, "cursor_client") == (19, 30));
     // None of that touched the desktop's cursor (it may have been moved by whoever uses the PC, so only look for the window spot).
     let _ = before;
 

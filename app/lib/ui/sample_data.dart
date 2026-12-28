@@ -36,6 +36,8 @@ class LibraryGame {
     this.overlay,
     this.steam,
     this.steamChoice,
+    this.canSeparate = false,
+    this.played = false,
     this.tips = const [],
     this.installs = const [],
   });
@@ -69,10 +71,19 @@ class LibraryGame {
   /// The in-game overlay (Shift+Tab) at the next start; null for a game that has none to give (no Steam).
   final bool? overlay;
 
-  /// How a start uses Steam (none, shared, goldberg, accounts) and the player's choice (needed, not_needed, or null for
+  /// How a start uses Steam (none, shared, goldberg, accounts) and the player's choice (needed, not_needed, separate, or null for
   /// automatic); null for a game couchlinkd did not list.
   final String? steam;
   final String? steamChoice;
+
+  /// The player can give every copy a Steam identity of its own.
+  final bool canSeparate;
+
+  /// No recipe, but players report that it works.
+  final bool played;
+
+  /// What its card says about how well it is covered.
+  String get badge => tier == Tier.tryIt && played ? 'Works' : tier.label;
 
   /// How to play, and what Couchlink installs for the game.
   final List<String> tips;
@@ -103,6 +114,8 @@ class LibraryGame {
         overlay: overlay ?? this.overlay,
         steam: steam ?? this.steam,
         steamChoice: steamChoice ?? this.steamChoice,
+        canSeparate: canSeparate,
+        played: played,
         tips: tips ?? this.tips,
         installs: installs ?? this.installs,
       );
@@ -274,6 +287,8 @@ LibraryGame libraryGameOf(GameInfo g) {
     overlay: g.hasOverlay ? g.overlay : null,
     steam: g.steam,
     steamChoice: g.steamChoice,
+    canSeparate: g.canSeparate,
+    played: g.played,
     tips: g.tips,
     installs: g.installs,
   );

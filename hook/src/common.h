@@ -53,6 +53,7 @@ struct Config {
     bool hide_pads = false;  // own_pads was given: hide every game controller not in it
     std::vector<std::wstring> own_pads;  // this copy's controllers, as normalised device paths (pads_hook.cpp)
     std::vector<std::wstring> preload;  // DLLs loaded into the copy once the hooks are in (Steam's overlay)
+    bool no_overlay = false;  // Steam's overlay stays out of the copy, also when Steam brings it in itself
     std::vector<std::wstring> steam_names;  // Steam's fixed object names that get `steam_suffix` (names_hook.cpp)
     std::wstring steam_suffix;
     uint32_t copy_id = 0;  // pid of the process the host injected first (suffix of renamed locks); 0 = this process
@@ -162,7 +163,7 @@ void PadsModuleLoaded(HMODULE m, const wchar_t* path);  // GameInput.dll, when p
 HWND FindMainWindow();
 // Focus faking: rewrites a posted "you lost focus" message. True when something changed.
 bool FocusFixPosted(MSG* m);
-// The desktop's own pointer over this copy: hidden while the copy draws its own cursor. Every player's mouse moves that
+// The desktop's own pointer over this copy: hidden while the copy draws its own cursor, or while it belongs to another player. Every player's mouse moves that
 // one pointer, so it would wander over the game next to the players' cursors.
 bool KbmHidesRealPointer();
 // Hides it now (for WM_SETCURSOR, whose default sets the window class's cursor without the game's SetCursor).

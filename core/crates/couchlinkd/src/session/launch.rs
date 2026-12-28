@@ -44,6 +44,8 @@ pub struct LaunchSpec {
     /// DLLs the hook loads into the copy (Steam's overlay for a game on real Steam; see `HookConfig::preload`).
     #[cfg_attr(not(windows), allow(dead_code))]
     pub preload: Vec<PathBuf>,
+    /// Steam's overlay is switched off for a game on real Steam: the hook keeps it out (`HookConfig::no_overlay`).
+    pub no_overlay: bool,
 }
 
 /// A copy on Linux starts in a window of its seat's size and keeps its own data next to its copy.
@@ -423,6 +425,7 @@ mod tests {
             log: None,
             block_desktop_kbm: false,
             preload: Vec::new(),
+            no_overlay: false,
         };
         let mut l = CommandLauncher.launch(&spec).unwrap();
         assert!(!l.hooked);

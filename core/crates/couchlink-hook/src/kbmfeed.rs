@@ -45,6 +45,18 @@ pub mod mouse_flags {
     pub const HWHEEL: u16 = 0x800;
 }
 
+/// Mouse event flag (`KbmEvent::c`): the high halves of x and y say where the desktop's pointer is in the window.
+pub const MOUSE_AT: u16 = 1;
+
+/// One coordinate of a [`MOUSE_AT`] event: pixel `at` of `size` as 0..65535 (the middle of the pixel, so it comes back as
+/// the same one), and the relative movement in the low half.
+pub fn mouse_at(at: i32, size: i32, delta: i32) -> i32 {
+    let size = i64::from(size.max(1));
+    let place = ((i64::from(at) * 2 + 1) * 0x8000 / size).clamp(0, 0xFFFF) as u32;
+    let delta = delta.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    (place << 16 | u32::from(delta as u16)) as i32
+}
+
 /// Common virtual-key codes, for building events.
 pub mod vk {
     pub const BACK: u16 = 0x08;
@@ -91,9 +103,9 @@ pub struct KbmEvent {
     pub a: u16,
     /// Key: scan code. Mouse: wheel delta (signed, 120 per notch).
     pub b: u16,
-    /// Key: [`key_flags`].
+    /// Key: [`key_flags`]. Mouse: 0 or [`MOUSE_AT`].
     pub c: u16,
-    /// Mouse: relative movement.
+    /// Mouse: relative movement (see [`mouse_at`] for [`MOUSE_AT`]).
     pub x: i32,
     pub y: i32,
 }
@@ -243,6 +255,23 @@ mod imp {
             self.push(&KbmEvent { kind: KIND_MOUSE, dev, a: button_flags, b: wheel as u16, c: 0, x: dx, y: dy });
         }
 
+        /// Like `push_mouse`, for the desktop's pointer over the copy: it is at `(x, y)` of a client area of `(w, h)`. The
+        /// copy's cursor goes there while the game shows it; otherwise the copy gets the relative movement.
+        pub fn push_mouse_at(&mut self, dev: u8, (x, y): (i32, i32), (w, h): (i32, i32), (dx, dy): (i32, i32), button_flags: u16, wheel: i16) {
+            self.push(&KbmEvent { kind: KIND_MOUSE, dev, a: button_flags, b: wheel as u16, c: MOUSE_AT, x: mouse_at(x, w, dx), y: mouse_at(y, h, dy) });
+        }
+
+        /// Whether the desktop's pointer is hidden over the copy (it is another player's mouse).
+        pub fn set_hide_pointer(&mut self, hide: bool) {
+            let f = self.rd32(O_FLAGS);
+            self.wr32(O_FLAGS, if hide { f | 2 } else { f & !2 });
+        }
+
+        /// See `set_hide_pointer`.
+        pub fn hides_pointer(&self) -> bool {
+            self.rd32(O_FLAGS) & 2 != 0
+        }
+
         /// Events written so far.
         pub fn head(&self) -> u32 {
             self.head
@@ -314,6 +343,11 @@ mod stub {
         pub fn push(&mut self, _e: &KbmEvent) {}
         pub fn push_key(&mut self, _dev: u8, _vk: u16, _scan: u16, _flags: u16) {}
         pub fn push_mouse(&mut self, _dev: u8, _dx: i32, _dy: i32, _button_flags: u16, _wheel: i16) {}
+        pub fn push_mouse_at(&mut self, _dev: u8, _at: (i32, i32), _size: (i32, i32), _delta: (i32, i32), _button_flags: u16, _wheel: i16) {}
+        pub fn set_hide_pointer(&mut self, _hide: bool) {}
+        pub fn hides_pointer(&self) -> bool {
+            false
+        }
         pub fn head(&self) -> u32 {
             0
         }
@@ -346,6 +380,19 @@ mod tests {
     fn layout_constants_match_the_cpp_header() {
         assert_eq!(KBM_TOTAL_SIZE, 128 + 1024 * 16);
         assert_eq!(KBM_MAGIC, u32::from_le_bytes(*b"CLKM"));
+    }
+
+    #[test]
+    fn a_place_in_the_window_survives_the_trip() {
+        for size in [1, 640, 1280, 1920, 3840, 7680] {
+            for at in [0, 1, size / 3, size / 2, size - 1] {
+                let v = mouse_at(at.min(size - 1), size, -7);
+                let back = (i64::from(v as u32 >> 16) * i64::from(size)) >> 16;
+                assert_eq!((back as i32, v as u16 as i16), (at.min(size - 1), -7), "{at} of {size}");
+            }
+        }
+        assert_eq!(mouse_at(-5, 800, 0) as u32 >> 16, 0);
+        assert_eq!(mouse_at(900, 800, 0) as u32 >> 16, 0xFFFF);
     }
 
     #[cfg(windows)]

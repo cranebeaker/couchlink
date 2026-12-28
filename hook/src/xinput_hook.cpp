@@ -500,22 +500,47 @@ HMODULE(WINAPI* o_LoadLibraryA)(LPCSTR) = nullptr;
 
 constexpr DWORD kDataOnly = LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE;
 
+// Steam's own library loads its overlay into any game that starts Steam, also one that Steam did not launch. With the
+// overlay switched off it is refused: it reads the PC's real keyboard whenever its copy is in front, so another
+// player's Shift+Tab would open it here, for a player who may have no keyboard to close it with.
+template <typename C>
+bool RefusedOverlay(const C* name) {
+    if (!g_cfg.no_overlay || !name) return false;
+    const C* base = name;
+    for (const C* p = name; *p; ++p)
+        if (*p == '\\' || *p == '/') base = p + 1;
+    const char want[] = "gameoverlayrenderer";
+    for (size_t i = 0; want[i]; ++i) {
+        C c = base[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<C>(c + ('a' - 'A'));
+        if (c != static_cast<C>(want[i])) return false;
+    }
+    static std::atomic<bool> noted{false};
+    if (!noted.exchange(true)) Note("Steam's overlay is off: kept out of this copy");
+    SetLastError(ERROR_MOD_NOT_FOUND);
+    return true;
+}
+
 HMODULE WINAPI d_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl) {
+    if (RefusedOverlay(n)) return nullptr;
     HMODULE m = o_LoadLibraryExW(n, f, fl);
     if (m && !(fl & kDataOnly)) MaybeHookLoaded(m);
     return m;
 }
 HMODULE WINAPI d_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl) {
+    if (RefusedOverlay(n)) return nullptr;
     HMODULE m = o_LoadLibraryExA(n, f, fl);
     if (m && !(fl & kDataOnly)) MaybeHookLoaded(m);
     return m;
 }
 HMODULE WINAPI d_LoadLibraryW(LPCWSTR n) {
+    if (RefusedOverlay(n)) return nullptr;
     HMODULE m = o_LoadLibraryW(n);
     if (m) MaybeHookLoaded(m);
     return m;
 }
 HMODULE WINAPI d_LoadLibraryA(LPCSTR n) {
+    if (RefusedOverlay(n)) return nullptr;
     HMODULE m = o_LoadLibraryA(n);
     if (m) MaybeHookLoaded(m);
     return m;
@@ -525,7 +550,7 @@ HMODULE WINAPI d_LoadLibraryA(LPCSTR n) {
 
 void InstallXInput() {
     // The module watch below also serves the DirectInput hook of the keyboard / mouse feed.
-    if (!g_cfg.xinput && g_cfg.kbm_feed.empty() && !g_cfg.hide_pads) return;
+    if (!g_cfg.xinput && g_cfg.kbm_feed.empty() && !g_cfg.hide_pads && !g_cfg.no_overlay) return;
     // Modules already in the process (static imports, DLLs next to the exe).
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
     if (snap != INVALID_HANDLE_VALUE) {

@@ -292,7 +292,7 @@ pub enum Command {
         #[serde(default)]
         folder: Option<String>,
     },
-    /// Whether a game needs Steam: `needed`, `not_needed`, or null for automatic.
+    /// Whether a game needs Steam: `needed`, `not_needed`, `separate`, or null for automatic.
     SetGameSteam {
         recipe: String,
         #[serde(default)]
