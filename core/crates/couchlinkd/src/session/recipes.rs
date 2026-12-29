@@ -384,9 +384,11 @@ fn unity_data(game_dir: &Path, exe: &str) -> Option<PathBuf> {
 
 /// A "Try it" Unity game starts in a window of its player's size. Left to itself it starts full screen, and goes on
 /// measuring the mouse against the whole screen when Couchlink gives it a part of it: clicks land beside the cursor.
-/// Windows only; on Linux each copy has a screen of its own.
+/// On Linux it would also come back in the size it saved last (each seat's prefix keeps one), with black borders when
+/// the player's part of the screen has changed since. Native Linux builds are left as they are.
 pub fn unity_in_a_window(game_dir: &Path, r: &mut Recipe) {
-    if cfg!(windows) && r.source == "try" && r.launch.args.is_empty() && unity_data(game_dir, &r.launch.exe).is_some() {
+    let windows_game = cfg!(windows) || r.launch.exe.to_lowercase().ends_with(".exe");
+    if windows_game && r.source == "try" && r.launch.args.is_empty() && unity_data(game_dir, &r.launch.exe).is_some() {
         r.launch.args = "-screen-fullscreen 0 -popupwindow -screen-width $WIDTH -screen-height $HEIGHT".to_string();
     }
 }
@@ -812,7 +814,11 @@ mod tests {
         assert_eq!(unity_screen_key(&ck, "binaries/ck3.exe"), None, "not a Unity game");
         let mut r = try_recipe(892970, "Valheim", "valheim.exe").unwrap();
         unity_in_a_window(&v, &mut r);
-        assert_eq!(r.launch.args.contains("-screen-width $WIDTH"), cfg!(windows));
+        assert!(r.launch.args.contains("-screen-width $WIDTH"));
+        std::fs::write(v.join("valheim.x86_64"), b"x").unwrap();
+        let mut r = try_recipe(892970, "Valheim", "valheim.x86_64").unwrap();
+        unity_in_a_window(&v, &mut r);
+        assert_eq!(r.launch.args.is_empty(), !cfg!(windows), "a native Linux build");
         let gta = temp("gta");
         std::fs::write(gta.join("GTA5_Enhanced.exe"), b"MZ").unwrap();
         let mut r = try_recipe(3240220, "Grand Theft Auto V Enhanced", "GTA5_Enhanced.exe").unwrap();
