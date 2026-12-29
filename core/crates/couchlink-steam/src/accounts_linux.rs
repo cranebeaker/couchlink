@@ -56,40 +56,65 @@ pub fn ready(cfg: &AccountsConfig) -> bool {
 
 /// The process id of the seat's Steam while it runs. Steam writes it to `~/.steam/steam.pid`, but not when it is
 /// started with `-master_ipc_name_override`, as a seat's Steam always is; so the client is also looked for among the
-/// running processes, by its program: the seat install's `ubuntu12_32/steam`.
+/// running processes, by its program: one of the seat install's [`CLIENTS`].
 fn steam_pid(cfg: &AccountsConfig) -> Option<u32> {
     let home = seat_home(cfg);
     let from_file = std::fs::read_to_string(home.join(".steam").join("steam.pid"))
         .ok()
         .and_then(|t| t.trim().parse::<u32>().ok())
         .filter(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.to_lowercase().contains("steam")));
-    from_file.or_else(|| client_pid(Path::new("/proc"), &steam_dir(&home).join("ubuntu12_32").join("steam")))
+    from_file.or_else(|| client_pid(Path::new("/proc"), &steam_dir(&home)))
 }
 
-/// The process under `proc` (a procfs) whose program, the first word of its command line, is `client`. The same file
+/// The Steam client's program inside its install: the 64-bit one, which `steam.sh` starts by default, and the
+/// older 32-bit one, which it starts when the install has no 64-bit one or a `.steam-disable-steamrt64-client` file.
+const CLIENTS: [&str; 2] = ["steamrt64/steam", "ubuntu12_32/steam"];
+
+/// The seat's Steam client under `proc` (a procfs), for the install at `steam`. The 64-bit client starts itself again
+/// inside its runtime (`-steam-lifetime-fd`) and shows its updates from a child (`-child-update-ui`), all of them the
+/// same program: the one inside the runtime is the client, the first one stands for it until that runs, and the update
+/// window never does.
+fn client_pid(proc: &Path, steam: &Path) -> Option<u32> {
+    let mut found: Vec<(bool, u32)> = CLIENTS
+        .iter()
+        .flat_map(|c| program_pids(proc, &steam.join(c), c))
+        .filter_map(|pid| {
+            let cmdline = std::fs::read(proc.join(pid.to_string()).join("cmdline")).ok()?;
+            let has = |arg: &[u8]| cmdline.split(|b| *b == 0).any(|a| a.starts_with(arg));
+            (!has(b"-child-update-ui")).then(|| (!has(b"-steam-lifetime-fd"), pid))
+        })
+        .collect();
+    found.sort_unstable();
+    found.first().map(|(_, pid)| *pid)
+}
+
+/// The processes under `proc` whose program, the first word of their command line, is `client`. The same file
 /// under another spelling of its path (a symlinked or `..` folder on the way, or a path relative to the process's
-/// working folder) counts too.
-fn client_pid(proc: &Path, client: &Path) -> Option<u32> {
+/// working folder) counts too; `name` is its last two parts.
+fn program_pids(proc: &Path, client: &Path, name: &str) -> Vec<u32> {
     let want = client.as_os_str().as_encoded_bytes();
     let real = std::fs::canonicalize(client).ok();
-    std::fs::read_dir(proc).ok()?.flatten().find_map(|e| {
-        let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-        let cmdline = std::fs::read(e.path().join("cmdline")).ok()?;
-        let program = cmdline.split(|b| *b == 0).next()?;
-        let same = program == want
-            || real.as_ref().is_some_and(|real| {
-                let program = Path::new(std::ffi::OsStr::from_bytes(program));
-                let program = match program.is_absolute() {
-                    true => program.to_path_buf(),
-                    false => match std::fs::read_link(e.path().join("cwd")) {
-                        Ok(cwd) => cwd.join(program),
-                        Err(_) => return false,
-                    },
-                };
-                program.ends_with("ubuntu12_32/steam") && std::fs::canonicalize(&program).is_ok_and(|p| &p == real)
-            });
-        same.then_some(pid)
-    })
+    let Ok(dir) = std::fs::read_dir(proc) else { return Vec::new() };
+    dir.flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let cmdline = std::fs::read(e.path().join("cmdline")).ok()?;
+            let program = cmdline.split(|b| *b == 0).next()?;
+            let same = program == want
+                || real.as_ref().is_some_and(|real| {
+                    let program = Path::new(std::ffi::OsStr::from_bytes(program));
+                    let program = match program.is_absolute() {
+                        true => program.to_path_buf(),
+                        false => match std::fs::read_link(e.path().join("cwd")) {
+                            Ok(cwd) => cwd.join(program),
+                            Err(_) => return false,
+                        },
+                    };
+                    program.ends_with(name) && std::fs::canonicalize(&program).is_ok_and(|p| &p == real)
+                });
+            same.then_some(pid)
+        })
+        .collect()
 }
 
 pub fn steam_running(cfg: &AccountsConfig) -> bool {
@@ -424,7 +449,7 @@ mod tests {
     fn a_seats_steam_is_found_by_its_program_without_a_pid_file() {
         let proc = std::env::temp_dir().join(format!("couchlink-seat-proc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&proc);
-        let client = Path::new("/h/seat2/.local/share/Steam/ubuntu12_32/steam");
+        let steam = Path::new("/h/seat2/.local/share/Steam");
         for (pid, cmdline) in [
             ("100", &b"/home/p/.local/share/Steam/ubuntu12_32/steam\0-srt-logger-opened\0"[..]),
             ("200", b"/h/seat2/.local/share/Steam/ubuntu12_32/steam-runtime/x\0"),
@@ -434,9 +459,29 @@ mod tests {
             std::fs::write(proc.join(pid).join("cmdline"), cmdline).unwrap();
         }
         std::fs::create_dir_all(proc.join("self")).unwrap();
-        assert_eq!(client_pid(&proc, client), Some(300), "the seat's client, not the desktop's or a helper of it");
+        assert_eq!(client_pid(&proc, steam), Some(300), "the seat's client, not the desktop's or a helper of it");
         std::fs::remove_dir_all(proc.join("300")).unwrap();
-        assert_eq!(client_pid(&proc, client), None);
+        assert_eq!(client_pid(&proc, steam), None);
+        let _ = std::fs::remove_dir_all(&proc);
+    }
+
+    #[test]
+    fn a_seats_64_bit_steam_is_found_and_its_update_window_is_not() {
+        let proc = std::env::temp_dir().join(format!("couchlink-seat-rt64-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&proc);
+        let steam = Path::new("/h/seat2/.local/share/Steam");
+        let run = |pid: &str, cmdline: &[u8]| {
+            std::fs::create_dir_all(proc.join(pid)).unwrap();
+            std::fs::write(proc.join(pid).join("cmdline"), cmdline).unwrap();
+        };
+        run("100", b"/home/p/.local/share/Steam/steamrt64/steam\0-steam-lifetime-fd=3\0-silent\0");
+        run("150", b"/h/seat2/.local/share/Steam/steamrt64/steam\0-child-update-ui\0-child-update-ui-socket\x006\0");
+        assert_eq!(client_pid(&proc, steam), None, "neither the desktop's Steam nor the update window");
+        run("200", b"/h/seat2/.local/share/Steam/steamrt64/steam\0-master_ipc_name_override\x00127.0.0.1:40123\0");
+        assert_eq!(client_pid(&proc, steam), Some(200), "starting");
+        run("300", b"/h/seat2/.local/share/Steam/steamrt64/steam\0-steam-lifetime-fd=3\0-master_ipc_name_override\x00127.0.0.1:40123\0");
+        assert_eq!(client_pid(&proc, steam), Some(300), "the client inside the runtime");
+        assert_eq!(client_ipc(&proc, 300), Some("127.0.0.1:40123".parse().unwrap()));
         let _ = std::fs::remove_dir_all(&proc);
     }
 
@@ -454,7 +499,7 @@ mod tests {
         cmdline.push(0);
         std::fs::create_dir_all(root.join("link").join("x")).unwrap();
         std::fs::write(proc.join("400").join("cmdline"), cmdline).unwrap();
-        assert_eq!(client_pid(&proc, &bin.join("steam")), Some(400), "a symlinked or `..` path to the same client");
+        assert_eq!(client_pid(&proc, bin.parent().unwrap()), Some(400), "a symlinked or `..` path to the same client");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -469,7 +514,7 @@ mod tests {
         std::fs::create_dir_all(proc.join("500")).unwrap();
         std::fs::write(proc.join("500").join("cmdline"), b"./ubuntu12_32/steam\0").unwrap();
         std::os::unix::fs::symlink(&steam, proc.join("500").join("cwd")).unwrap();
-        assert_eq!(client_pid(&proc, &steam.join("ubuntu12_32").join("steam")), Some(500), "relative to its working folder");
+        assert_eq!(client_pid(&proc, &steam), Some(500), "relative to its working folder");
         let _ = std::fs::remove_dir_all(&root);
     }
 
