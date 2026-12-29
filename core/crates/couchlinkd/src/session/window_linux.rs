@@ -50,9 +50,21 @@ pub fn processes() -> Vec<ProcInfo> {
         .collect()
 }
 
-/// `root` and every process below it, as running now.
+/// The processes of the copy started as `root`, as running now: `root`, every process below it, and those that left
+/// the tree but are still in the copy's sandbox. Wine starts a game detached from Proton, so without gamescope (which
+/// adopts such processes) the game's parent is the user's systemd; the mount namespace it runs in is its seat's alone.
 pub fn copy_tree(root: u32) -> Vec<u32> {
-    tree(&processes(), root)
+    let procs = processes();
+    let mut out = tree(&procs, root);
+    let namespace = |pid: &dyn std::fmt::Display| std::fs::read_link(format!("/proc/{pid}/ns/mnt")).ok();
+    let Some(ours) = namespace(&"self") else { return out };
+    let mut sandboxes: Vec<_> = out.iter().filter_map(|p| namespace(p)).filter(|n| *n != ours).collect();
+    sandboxes.dedup();
+    if !sandboxes.is_empty() {
+        let lost: Vec<u32> = procs.iter().map(|p| p.0).filter(|p| !out.contains(p) && namespace(p).is_some_and(|n| sandboxes.contains(&n))).collect();
+        out.extend(lost);
+    }
+    out
 }
 
 /// `root` and every process below it.
@@ -338,7 +350,7 @@ impl Placed {
 pub fn place(p: &mut Placed, seat: usize, root_pid: u32, rect: Rect, borderless: bool) -> bool {
     let rect = crate::session::gamemode_linux::to_nested(rect);
     let Some(x) = p.x() else { return true };
-    let pids = tree(&processes(), root_pid);
+    let pids = copy_tree(root_pid);
     let Some(w) = x.window_of(&pids) else { return false };
     let seen = x.rect(w);
     x.put(w, rect, borderless);
@@ -353,7 +365,7 @@ pub fn maintain(p: &mut Placed, seat: usize, root_pid: u32, rect: Rect, borderle
     let Some(x) = p.x() else { return };
     let w = match current.filter(|w| x.rect(*w).is_some()) {
         Some(w) => w,
-        None => match x.window_of(&tree(&processes(), root_pid)) {
+        None => match x.window_of(&copy_tree(root_pid)) {
             Some(w) => w,
             None => return,
         },
@@ -508,6 +520,44 @@ mod tests {
         assert!(started_after(me, long_ago));
         assert!(!started_after(me, SystemTime::now() + std::time::Duration::from_secs(3600)));
         assert!(tree(&procs, *parent).contains(&me));
+    }
+
+    /// A game that Wine detached from Proton still counts as its copy's. Skipped where user namespaces are not allowed.
+    #[test]
+    fn a_process_that_left_the_tree_is_found_by_its_sandbox() {
+        use std::io::BufRead;
+        let script = "(sleep 30 >/dev/null & echo $!); exec sleep 30";
+        let start = |args: &[&str]| {
+            let mut c = std::process::Command::new(args[0]).args(&args[1..]).args(["sh", "-c", script]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+            let mut line = String::new();
+            std::io::BufReader::new(c.stdout.take()?).read_line(&mut line).ok()?;
+            match line.trim().parse::<u32>() {
+                Ok(lost) => Some((c, lost)),
+                Err(_) => {
+                    let _ = c.wait();
+                    None
+                }
+            }
+        };
+        let Some((mut a, lost_a)) = start(&["unshare", "--user", "--map-root-user", "--mount"]) else {
+            eprintln!("skipped a_process_that_left_the_tree_is_found_by_its_sandbox: no user namespaces");
+            return;
+        };
+        let (mut b, lost_b) = start(&["unshare", "--user", "--map-root-user", "--mount"]).expect("a second sandbox");
+        let (mut plain, lost_plain) = start(&["env"]).expect("a copy without a sandbox");
+        let plain_tree = tree(&processes(), a.id());
+        let (of_a, of_plain) = (copy_tree(a.id()), copy_tree(plain.id()));
+        for pid in [lost_a, lost_b, lost_plain] {
+            kill(pid);
+        }
+        for c in [&mut a, &mut b, &mut plain] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        assert!(!plain_tree.contains(&lost_a), "it is not below the copy any more");
+        assert!(of_a.contains(&lost_a), "found by its sandbox");
+        assert!(!of_a.contains(&lost_b) && !of_a.contains(&lost_plain), "never another copy's");
+        assert_eq!(of_plain, [plain.id()], "without a sandbox only the tree counts");
     }
 
     #[test]
