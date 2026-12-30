@@ -886,7 +886,7 @@ impl Run {
             let borderless = self.plan.recipe.window.borderless;
             for s in self.seats.iter().filter(|s| !s.exited) {
                 if let Some(pid) = s.window_pid.or_else(|| s.child.as_ref().map(|c| c.pid())) {
-                    self.placer.maintain(s.plan.seat, pid, s.plan.rect, borderless);
+                    self.placer.maintain(s.plan.seat, pid, s.plan.rect, borderless, self.on_top);
                 }
             }
             // A copy that replaced its window (splash screen to game) keeps the same priority as the others.
@@ -908,6 +908,9 @@ impl Run {
         let copy = |s: &SeatRun| !s.exited && (s.window_pid == Some(front) || s.child.as_ref().is_some_and(|c| c.pid() == front));
         if self.seats.iter().any(copy) {
             self.placer.release_focus();
+            if self.on_top && !self.hidden {
+                self.placer.raise_topmost();
+            }
         }
     }
 
@@ -942,6 +945,9 @@ impl Run {
         self.placer.even_out();
         if !self.seats.iter().any(|s| s.plan.devices.iter().any(|d| d == "kbm:system")) {
             self.placer.release_focus();
+            if self.on_top && !self.hidden {
+                self.placer.raise_topmost();
+            }
         }
     }
 
