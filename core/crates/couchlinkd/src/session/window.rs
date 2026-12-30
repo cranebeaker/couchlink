@@ -757,8 +757,11 @@ mod win {
     }
 
     pub fn release_focus() {
-        // SAFETY: plain call.
-        to_front(unsafe { GetShellWindow() });
+        let target = crate::session::rawkbm::focus_sink_hwnd().unwrap_or_else(|| {
+            // SAFETY: plain call.
+            unsafe { GetShellWindow() }
+        });
+        to_front(target);
     }
 
     pub fn bring_to_front(pid: u32) {
