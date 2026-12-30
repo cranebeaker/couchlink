@@ -31,6 +31,12 @@ constexpr WPARAM kSigMouseMask = 0x0F00;
 constexpr WPARAM kSigMouse = 0x0A00;
 constexpr uint32_t kSigRawMask = 0xFF000000;
 constexpr uint32_t kSigRaw = 0xAB000000;
+constexpr uint32_t kSigPtrMask = 0xFF000000;
+constexpr uint32_t kSigPtr = 0xAC000000;
+constexpr UINT kPtrSlots = 256;
+// Windows rejects PostMessageW(WM_POINTER*) with ERROR_INVALID_MESSAGE (1002), so we post a registered carrier
+// message carrying a tagged sequence id and rewrite MSG back to WM_POINTER* in KbmFilterMessage before dispatch.
+UINT g_fake_ptr_msg = 0;
 
 constexpr UINT kRawSlots = 256;
 constexpr size_t kMaxPending = 512;
@@ -57,6 +63,12 @@ struct FakeKey {
 struct RawSlot {
     uint32_t id = 0;  // counter value the slot was filled for
     RAWINPUT data;
+};
+
+struct PtrSlot {
+    uint32_t id = 0;  // counter value the slot was filled for
+    UINT msg = 0;
+    POINTER_INFO info = {};
 };
 
 struct RawReg {
@@ -86,6 +98,12 @@ struct State {
     uint32_t raw_counter = 0;
     std::deque<RAWINPUT> raw_pending;
     std::deque<FakeKey> fake_keys;
+    // Mouse-in-Pointer (WM_POINTER* + GetPointerType + GetPointerInfo, used by Unity 6 / Unity.InputSystem)
+    bool mouse_in_pointer = false;
+    uint32_t ptr_counter = 0;
+    PtrSlot ptr[kPtrSlots];
+    POINTER_INFO active_ptr = {};
+    bool active_ptr_valid = false;
     // DirectInput
     bool di_keys_on = false, di_mouse_on = false;
     std::deque<DiEvent> di_keys, di_mouse;
@@ -124,6 +142,12 @@ DWORD(WINAPI* o_GetMessagePos)() = nullptr;
 UINT(WINAPI* o_GetRawInputData)(HRAWINPUT, UINT, LPVOID, PUINT, UINT) = nullptr;
 UINT(WINAPI* o_GetRawInputBuffer)(PRAWINPUT, PUINT, UINT) = nullptr;
 BOOL(WINAPI* o_RegisterRawInputDevices)(PCRAWINPUTDEVICE, UINT, UINT) = nullptr;
+BOOL(WINAPI* o_EnableMouseInPointer)(BOOL) = nullptr;
+BOOL(WINAPI* o_IsMouseInPointerEnabled)() = nullptr;
+BOOL(WINAPI* o_GetPointerType)(UINT32, POINTER_INPUT_TYPE*) = nullptr;
+BOOL(WINAPI* o_GetPointerInfo)(UINT32, POINTER_INFO*) = nullptr;
+BOOL(WINAPI* o_GetPointerInfoHistory)(UINT32, UINT32*, POINTER_INFO*) = nullptr;
+BOOL(WINAPI* o_GetPointerFrameInfo)(UINT32, UINT32*, POINTER_INFO*) = nullptr;
 
 inline void Beat() {
     if (g_kbm) g_kbm->game_beat = GetTickCount();
@@ -314,6 +338,7 @@ void QueueDi(std::deque<DiEvent>& q, uint32_t ofs, uint32_t data) {
 struct Batch {
     std::vector<Post> posts;
     bool move_pending = false;
+    uint8_t move_dev = 0;
     // coalesced raw mouse movement
     bool raw_move = false;
     int raw_dx = 0, raw_dy = 0;
@@ -371,6 +396,49 @@ WPARAM MouseKeys() {
     return w;
 }
 
+void PostPointer(Batch& b, HWND target, HWND anchor, UINT msg, POINTER_FLAGS action_flag, POINTER_BUTTON_CHANGE_TYPE change,
+                 int32_t wheel_delta, uint8_t dev) {
+    if (!g_s.mouse_in_pointer || !target || !g_fake_ptr_msg) return;
+    POINT screen = ScreenPos(anchor);
+    POINTER_FLAGS pf = POINTER_FLAG_INRANGE | POINTER_FLAG_PRIMARY | action_flag;
+    if (g_s.buttons != 0) pf |= POINTER_FLAG_INCONTACT;
+    if (g_s.buttons & 1) pf |= POINTER_FLAG_FIRSTBUTTON;
+    if (g_s.buttons & 2) pf |= POINTER_FLAG_SECONDBUTTON;
+    if (g_s.buttons & 4) pf |= POINTER_FLAG_THIRDBUTTON;
+    if (g_s.buttons & 8) pf |= POINTER_FLAG_FOURTHBUTTON;
+    if (g_s.buttons & 16) pf |= POINTER_FLAG_FIFTHBUTTON;
+
+    uint32_t id = ++g_s.ptr_counter & 0x00FFFFFFu;
+    if (id == 0) id = ++g_s.ptr_counter & 0x00FFFFFFu;
+    PtrSlot& slot = g_s.ptr[id % kPtrSlots];
+    slot.id = id;
+    slot.msg = msg;
+    POINTER_INFO& pi = slot.info;
+    memset(&pi, 0, sizeof(pi));
+    pi.pointerType = PT_MOUSE;
+    pi.pointerId = 1;
+    pi.frameId = g_s.ptr_counter;
+    pi.pointerFlags = pf;
+    pi.sourceDevice = DeviceHandle(dev);
+    pi.hwndTarget = target;
+    pi.ptPixelLocation = screen;
+    pi.ptHimetricLocation = screen;
+    pi.ptPixelLocationRaw = screen;
+    pi.ptHimetricLocationRaw = screen;
+    pi.dwTime = GetTickCount();
+    pi.historyCount = 1;
+    pi.InputData = wheel_delta;
+    pi.dwKeyStates = static_cast<DWORD>(MouseKeys() & (MK_SHIFT | MK_CONTROL));
+    LARGE_INTEGER pc = {};
+    QueryPerformanceCounter(&pc);
+    pi.PerformanceCount = static_cast<UINT64>(pc.QuadPart);
+    pi.ButtonChangeType = change;
+
+    LPARAM l = MAKELPARAM(static_cast<short>(screen.x), static_cast<short>(screen.y));
+    b.posts.push_back({target, g_fake_ptr_msg, static_cast<WPARAM>(kSigPtr | id), l});
+    Bump(C_KBM_MOUSE_MSGS);
+}
+
 void FlushMove(Batch& b, HWND anchor) {
     if (!b.move_pending) return;
     b.move_pending = false;
@@ -378,6 +446,9 @@ void FlushMove(Batch& b, HWND anchor) {
     POINT c;
     HWND target = MouseTarget(anchor, c);
     if (!target) return;
+    if (g_s.mouse_in_pointer) {
+        PostPointer(b, target, anchor, WM_POINTERUPDATE, POINTER_FLAG_UPDATE, POINTER_CHANGE_NONE, 0, b.move_dev);
+    }
     b.posts.push_back({target, WM_MOUSEMOVE, MouseKeys() | kSigMouse, MAKELPARAM(static_cast<short>(c.x), static_cast<short>(c.y))});
     Bump(C_KBM_MOUSE_MSGS);
 }
@@ -465,13 +536,14 @@ struct ButtonMap {
     UINT msg_down, msg_up;
     WPARAM xbutton;
     uint8_t di_button;
+    POINTER_BUTTON_CHANGE_TYPE ptr_down, ptr_up;
 };
 const ButtonMap kButtons[5] = {
-    {kLeftDown, kLeftUp, 1, WM_LBUTTONDOWN, WM_LBUTTONUP, 0, 0},
-    {kRightDown, kRightUp, 2, WM_RBUTTONDOWN, WM_RBUTTONUP, 0, 1},
-    {kMiddleDown, kMiddleUp, 4, WM_MBUTTONDOWN, WM_MBUTTONUP, 0, 2},
-    {kX1Down, kX1Up, 8, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, 3},
-    {kX2Down, kX2Up, 16, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON2, 4},
+    {kLeftDown, kLeftUp, 1, WM_LBUTTONDOWN, WM_LBUTTONUP, 0, 0, POINTER_CHANGE_FIRSTBUTTON_DOWN, POINTER_CHANGE_FIRSTBUTTON_UP},
+    {kRightDown, kRightUp, 2, WM_RBUTTONDOWN, WM_RBUTTONUP, 0, 1, POINTER_CHANGE_SECONDBUTTON_DOWN, POINTER_CHANGE_SECONDBUTTON_UP},
+    {kMiddleDown, kMiddleUp, 4, WM_MBUTTONDOWN, WM_MBUTTONUP, 0, 2, POINTER_CHANGE_THIRDBUTTON_DOWN, POINTER_CHANGE_THIRDBUTTON_UP},
+    {kX1Down, kX1Up, 8, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, 3, POINTER_CHANGE_FOURTHBUTTON_DOWN, POINTER_CHANGE_FOURTHBUTTON_UP},
+    {kX2Down, kX2Up, 16, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON2, 4, POINTER_CHANGE_FIFTHBUTTON_DOWN, POINTER_CHANGE_FIFTHBUTTON_UP},
 };
 
 // The first few button presses are written to the notes: which window got the click, so a click that does nothing can
@@ -523,7 +595,10 @@ void OnMouse(const KbmEvent& e, Batch& b, HWND anchor) {
             if (dx) QueueDi(g_s.di_mouse, 0, static_cast<uint32_t>(dx));
             if (dy) QueueDi(g_s.di_mouse, 4, static_cast<uint32_t>(dy));
         }
-        if (moved) b.move_pending = true;
+        if (moved) {
+            b.move_pending = true;
+            b.move_dev = e.dev;
+        }
         if (g_s.reg_mouse.on) {
             if (b.raw_move && b.raw_dev != e.dev) FlushRawMove(b, anchor);
             b.raw_move = true;
@@ -543,6 +618,7 @@ void OnMouse(const KbmEvent& e, Batch& b, HWND anchor) {
     for (const ButtonMap& m : kButtons) {
         for (int is_up = 0; is_up < 2; ++is_up) {
             if (!(flags & (is_up ? m.up : m.down))) continue;
+            uint32_t prev_buttons = g_s.buttons;
             if (is_up) g_s.buttons &= ~m.bit;
             else {
                 g_s.buttons |= m.bit;
@@ -551,6 +627,18 @@ void OnMouse(const KbmEvent& e, Batch& b, HWND anchor) {
             if (g_s.di_mouse_on) QueueDi(g_s.di_mouse, 12u + m.di_button, is_up ? 0 : 0x80);
             if (legacy && target) {
                 if (!is_up) NoteClick(anchor, target, client);
+                if (g_s.mouse_in_pointer) {
+                    UINT pmsg = WM_POINTERUPDATE;
+                    POINTER_FLAGS pflag = POINTER_FLAG_UPDATE;
+                    if (!is_up && prev_buttons == 0) {
+                        pmsg = WM_POINTERDOWN;
+                        pflag = POINTER_FLAG_DOWN;
+                    } else if (is_up && g_s.buttons == 0) {
+                        pmsg = WM_POINTERUP;
+                        pflag = POINTER_FLAG_UP;
+                    }
+                    PostPointer(b, target, anchor, pmsg, pflag, is_up ? m.ptr_up : m.ptr_down, 0, e.dev);
+                }
                 WPARAM w = MouseKeys() | kSigMouse | (m.xbutton << 16);
                 b.posts.push_back({target, is_up ? m.msg_up : m.msg_down, w, MAKELPARAM(static_cast<short>(client.x), static_cast<short>(client.y))});
                 Bump(C_KBM_MOUSE_MSGS);
@@ -566,6 +654,10 @@ void OnMouse(const KbmEvent& e, Batch& b, HWND anchor) {
         HWND wnd = anchor ? OwnedOnTop(anchor, &s) : nullptr;  // a dialog or menu under the pointer takes the wheel
         if (!wnd) wnd = anchor;
         if (legacy && wnd) {
+            if (g_s.mouse_in_pointer) {
+                PostPointer(b, wnd, anchor, h ? WM_POINTERHWHEEL : WM_POINTERWHEEL, h ? POINTER_FLAG_HWHEEL : POINTER_FLAG_WHEEL,
+                            POINTER_CHANGE_NONE, delta, e.dev);
+            }
             WPARAM w = MAKEWPARAM(MouseKeys() | kSigMouse, static_cast<WORD>(delta));
             b.posts.push_back({wnd, static_cast<UINT>(h ? WM_MOUSEHWHEEL : WM_MOUSEWHEEL), w, MAKELPARAM(static_cast<short>(s.x), static_cast<short>(s.y))});
             Bump(C_KBM_MOUSE_MSGS);
@@ -677,6 +769,31 @@ bool KbmFilterMessage(MSG* m) {
     }
     if (u == WM_INPUT) {
         if ((static_cast<uint32_t>(m->lParam) & kSigRawMask) == kSigRaw) return true;
+        if (overlay) return true;
+        Bump(C_KBM_REAL_DROPPED);
+        return false;
+    }
+    if (g_fake_ptr_msg && u == g_fake_ptr_msg) {
+        uint32_t tag = static_cast<uint32_t>(m->wParam);
+        if ((tag & kSigPtrMask) == kSigPtr) {
+            uint32_t id = tag & ~kSigPtrMask;
+            Guard g;
+            const PtrSlot& slot = g_s.ptr[id % kPtrSlots];
+            if (slot.id != id) return false;
+            m->message = slot.msg;
+            g_s.active_ptr = slot.info;
+            g_s.active_ptr_valid = true;
+            WORD hi = (slot.msg == WM_POINTERWHEEL || slot.msg == WM_POINTERHWHEEL)
+                          ? static_cast<WORD>(static_cast<short>(slot.info.InputData))
+                          : static_cast<WORD>(slot.info.pointerFlags & 0xFFFFu);
+            m->wParam = MAKEWPARAM(1u, hi);
+            m->lParam = MAKELPARAM(static_cast<short>(slot.info.ptPixelLocation.x),
+                                   static_cast<short>(slot.info.ptPixelLocation.y));
+            m->pt = slot.info.ptPixelLocation;
+            return true;
+        }
+    }
+    if (u >= 0x0241 && u <= 0x0257) {  // real desktop WM_NCPOINTER* .. WM_POINTERROUTEDRELEASED
         if (overlay) return true;
         Bump(C_KBM_REAL_DROPPED);
         return false;
@@ -848,6 +965,75 @@ BOOL WINAPI d_GetCursorInfo(PCURSORINFO ci) {
     ci->hCursor = vis ? (g_s.hcursor ? g_s.hcursor : LoadCursorW(nullptr, IDC_ARROW)) : nullptr;
     ci->ptScreenPos = ScreenPos(anchor);
     return TRUE;
+}
+
+// Mouse-in-Pointer (WM_POINTER* + GetPointerType + GetPointerInfo, used by Unity 6 / Unity.InputSystem):
+// track the game's opt-in without enabling it for the real desktop mouse, and serve synthesized WM_POINTER*
+// messages and pointer queries from this copy's own KBM feed.
+BOOL WINAPI d_EnableMouseInPointer(BOOL enable) {
+    Guard g;
+    g_s.mouse_in_pointer = (enable != FALSE);
+    return TRUE;
+}
+BOOL WINAPI d_IsMouseInPointerEnabled() {
+    Guard g;
+    return g_s.mouse_in_pointer ? TRUE : FALSE;
+}
+BOOL WINAPI d_GetPointerType(UINT32 pointerId, POINTER_INPUT_TYPE* type) {
+    if (pointerId == 1 && type && !SteamOverlayTakesRealInput()) {
+        Guard g;
+        if (g_s.mouse_in_pointer && g_s.active_ptr_valid) {
+            *type = PT_MOUSE;
+            return TRUE;
+        }
+    }
+    return o_GetPointerType ? o_GetPointerType(pointerId, type) : FALSE;
+}
+BOOL WINAPI d_GetPointerInfo(UINT32 pointerId, POINTER_INFO* info) {
+    if (pointerId == 1 && info && !SteamOverlayTakesRealInput()) {
+        Guard g;
+        if (g_s.mouse_in_pointer && g_s.active_ptr_valid) {
+            *info = g_s.active_ptr;
+            return TRUE;
+        }
+    }
+    return o_GetPointerInfo ? o_GetPointerInfo(pointerId, info) : FALSE;
+}
+BOOL WINAPI d_GetPointerInfoHistory(UINT32 pointerId, UINT32* entriesCount, POINTER_INFO* pointerInfo) {
+    if (pointerId == 1 && entriesCount && !SteamOverlayTakesRealInput()) {
+        Guard g;
+        if (g_s.mouse_in_pointer && g_s.active_ptr_valid) {
+            if (!pointerInfo) {
+                *entriesCount = 1;
+                return TRUE;
+            }
+            if (*entriesCount == 0) {
+                *entriesCount = 1;
+                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+                return FALSE;
+            }
+            pointerInfo[0] = g_s.active_ptr;
+            *entriesCount = 1;
+            return TRUE;
+        }
+    }
+    return o_GetPointerInfoHistory ? o_GetPointerInfoHistory(pointerId, entriesCount, pointerInfo) : FALSE;
+}
+BOOL WINAPI d_GetPointerFrameInfo(UINT32 pointerId, UINT32* pointerCount, POINTER_INFO* pointerInfo) {
+    if (pointerId == 1 && pointerCount && !SteamOverlayTakesRealInput()) {
+        Guard g;
+        if (g_s.mouse_in_pointer && g_s.active_ptr_valid) {
+            if (!pointerInfo || *pointerCount == 0) {
+                *pointerCount = 1;
+                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+                return FALSE;
+            }
+            pointerInfo[0] = g_s.active_ptr;
+            *pointerCount = 1;
+            return TRUE;
+        }
+    }
+    return o_GetPointerFrameInfo ? o_GetPointerFrameInfo(pointerId, pointerCount, pointerInfo) : FALSE;
 }
 
 // Raw input registration: the keyboard and mouse entries are remembered and not given to the system (the real
@@ -1055,6 +1241,14 @@ void InstallKbm() {
     HK(u, GetRawInputData);
     HK(u, GetRawInputBuffer);
     HK(u, RegisterRawInputDevices);
+    g_fake_ptr_msg = RegisterWindowMessageW(L"Couchlink.FakePointer");
+    if (!g_fake_ptr_msg) g_fake_ptr_msg = WM_APP + 0x7C0;
+    HK(u, EnableMouseInPointer);
+    HK(u, IsMouseInPointerEnabled);
+    HK(u, GetPointerType);
+    HK(u, GetPointerInfo);
+    HK(u, GetPointerInfoHistory);
+    HK(u, GetPointerFrameInfo);
     if (!g_pump_started.exchange(true)) {
         HANDLE t = CreateThread(nullptr, 0, PumpThread, nullptr, 0, nullptr);
         if (t) CloseHandle(t);
